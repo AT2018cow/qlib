@@ -1,0 +1,156 @@
+{
+  "contract_version": "csi1000_mvp_daily_v1",
+  "label_maturity": {
+    "fit_asof": "2026-11-23",
+    "horizon_sessions": 20,
+    "signal_data_date": "2026-12-01",
+    "status": "PASS",
+    "train_end": "2025-09-03",
+    "train_label_last_observation": "2025-10-09",
+    "train_start": "2016-01-01",
+    "train_start_effective": "2016-01-04",
+    "train_start_resolution": "FROZEN_HOLIDAY_TO_NEXT_SESSION",
+    "valid_end": "2026-10-23",
+    "valid_label_last_observation": "2026-11-20",
+    "valid_start": "2025-10-10"
+  },
+  "market": "csi500",
+  "paper": {
+    "execution_date": "2026-12-02",
+    "execution_st_policy": "ST_VERIFIED_PREOPEN",
+    "n_positions": 20,
+    "pending_execution_date": "2026-12-02",
+    "pending_signal_date": "2026-12-01",
+    "planned_buy_count": 2,
+    "planned_sell_count": 2,
+    "prior_execution_blocked_order_count": 0,
+    "prior_execution_report": "present",
+    "real_fill_execution": "NOT_CERTIFIED_PAPER_ONLY",
+    "return_interpretation": "PAPER_ONLY",
+    "signal_date": "2026-12-01",
+    "status": "planned"
+  },
+  "pit_universe": {
+    "asof": "2026-12-01",
+    "expected_count": 500,
+    "member_count": 500,
+    "membership_sha256": "10c6729d3d32e9894d2b478a6f5617a7764f40805bc6ef567c255e7b47d50391",
+    "source_sha256": "9d0b1c11d93c3b2235e65e153c1e100492e03a6da63a676e58cf685bbc4aee11",
+    "status": "PASS"
+  },
+  "production_lineage": {
+    "candidate_id": "99627a9d20842f5ac43874593b71b175cc533fe2f09666a9417a589f35c7eb1f",
+    "contract_version": "cn_equity_strategy_contract_v1",
+    "model_config_sha256": "d49e893ad37c821a6a092fb17baf7ee29c9ff71289bbeb1205132e34e3854c50",
+    "profile": "raw10d_c98856b4_top20_drop2_20d"
+  },
+  "provider": {
+    "archive_sha256": "2747c626096089dfb24472e24a9dc4b4d7133e1289b237d62050eac73d9be73e",
+    "base_archive_sha256": "3141715921ed93771b1c0e41db8007c1b1331f6329cfb53a19fd6e1884aefa21",
+    "calendar_end": "2026-12-01",
+    "calendar_sha256": "7379c27fa017202f899e37eefebe6c758d49359ee28396b41fbb8be7ee8a7e99",
+    "name": "overlay",
+    "overlay_content_sha256": "3ed5f80a998474e3944553717598b05c4a6ea081f9f39fa66ed680bc6460549d",
+    "overlay_manifest_sha256": "fc274111cc98852835874f11c763f7623261581da7c2fe90f19b021677d35860",
+    "provider_date": "2026-12-01",
+    "provider_kind": "archive",
+    "provider_receipt_sha256": "a8efd4e815b4072e57e35af1c988675789343187217f584274fb42f6fe443463",
+    "source_url": "overlay:cn_data_overlay:archive"
+  },
+  "publication": {
+    "canonical_freshness_gate": "multi-market canonical freshness PASS: csi1000/csi500/csi300 data_date=2026-12-01 lag=0, archive=2747c6260960, calendar=7379c27fa017 identical",
+    "lag_sessions": 0,
+    "publication_mode": "CANONICAL_T1",
+    "same_day_revision_policy": "EXPLICIT_VERSIONED_AMENDMENT_ONLY",
+    "signal_data_date": "2026-12-01",
+    "status": "PASS",
+    "usage_date": "2026-12-02"
+  },
+  "risk": {
+    "execution_st_policy": "ST_VERIFIED_PREOPEN",
+    "st": {
+      "date": "2026-12-02",
+      "fetched_at_cst": "2026-12-01T18:16:44.609919+08:00",
+      "scope": "current risk-warning board snapshot",
+      "selection_filter_applied": false,
+      "signal_data_date": "2026-12-01",
+      "source": "akshare.stock_zh_a_spot_tx",
+      "source_row_count": 196,
+      "status": "SOURCE_SNAPSHOT_AVAILABLE",
+      "top20_st": [],
+      "top20_st_count": 0,
+      "tradeability_certified": false
+    },
+    "tradeability_certified": false,
+    "usage_day_suspension": {
+      "note": "Execution-day suspension cannot be certified from the prior close package. Paper settlement waits for the later provider refresh and records blocked orders.",
+      "scope": "2026-12-02",
+      "selection_filter_applied": false,
+      "status": "NOT_INDEPENDENTLY_VERIFIED_PREOPEN",
+      "tradeability_certified": false
+    }
+  },
+  "signal_lineage": {
+    "display_surface": "raw_model_topk_no_close_limit_filter",
+    "display_top20_instruments": [
+      "SZ002851",
+      "SZ002281",
+      "SZ300475",
+      "SH601869",
+      "SZ002487",
+      "SH600377",
+      "SH688313",
+      "SZ001203",
+      "SZ002432",
+      "SH603256",
+      "SZ300570",
+      "SZ001696",
+      "SH601615",
+      "SH688385",
+      "SZ002008",
+      "SZ300390",
+      "SH688563",
+      "SH603766",
+      "SH600497",
+      "SZ300679"
+    ],
+    "display_top20_sha256": "ff9f61f436542a4bd37348ce6166e30b2f6e1d6600579c292b80effd93491dbe",
+    "paper_planner_source": "raw_ranking_full",
+    "paper_ranking_count": 500,
+    "paper_ranking_full_sha256": "6174f07533d2da4f1a3e155a6df285f71867f39b667fa3afa02342052697447a",
+    "published_selection_instruments": [
+      "SZ002851",
+      "SZ002281",
+      "SZ300475",
+      "SH601869",
+      "SZ002487",
+      "SH600377",
+      "SH688313",
+      "SZ001203",
+      "SZ002432",
+      "SH603256",
+      "SZ300570",
+      "SZ001696",
+      "SH601615",
+      "SH688385",
+      "SZ002008",
+      "SZ300390",
+      "SH688563",
+      "SH603766",
+      "SH600497",
+      "SZ300679"
+    ],
+    "published_selection_sha256": "77ee52ebd91fb0d9f7bb515b04822992a52f947e52460f47996c24e17738459e",
+    "ranking_contract_version": 2,
+    "t_close_limit_annotations": {
+      "informational_only": true,
+      "instruments": [
+        "SH600392",
+        "SZ000831",
+        "SZ002261",
+        "SZ002265",
+        "SZ002281"
+      ]
+    }
+  }
+}
