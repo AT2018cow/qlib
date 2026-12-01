@@ -16,8 +16,8 @@
     "nd": 1,
     "horizon": 20
   },
-  "latest_date": "2026-11-30",
-  "cumulative_return": -0.22273490000000007,
+  "latest_date": "2026-12-01",
+  "cumulative_return": -0.23456977,
   "points": [
     {
       "date": "2026-10-08",
@@ -1641,6 +1641,49 @@
       "signal_date": "2026-11-27",
       "fit_asof": "2026-11-23",
       "model_sha256": "1fa98f31e11182454e39ed2518b0cb5b556f338652078d37ccf1fb40b240a954"
+    },
+    {
+      "date": "2026-12-01",
+      "nav": 0.76543023,
+      "daily_return": -0.015226297951625556,
+      "cumulative_return": -0.23456977,
+      "portfolio_value_close": 765430.23,
+      "cash": 6587.44,
+      "cost": 135.5,
+      "data_mode": "CAUSAL_SIMULATION",
+      "opening_state": {
+        "cash": 6205.98,
+        "shares": {
+          "SH605376": 14494.129854833669,
+          "SZ300131": 24844.232726650363,
+          "SH688333": 32932.396630256335,
+          "SH601020": 43439.01560715969,
+          "SH688382": 94629.80857580503,
+          "SH688503": 69127.85077009274,
+          "SH688147": 30634.33734058166,
+          "SZ002859": 15998.92814187816,
+          "SH688800": 94477.78155214888,
+          "SH605198": 22333.49247800166
+        }
+      },
+      "closing_state": {
+        "cash": 6587.44,
+        "shares": {
+          "SH605376": 14494.129854833669,
+          "SZ300131": 24844.232726650363,
+          "SH688333": 32932.396630256335,
+          "SH601020": 43439.01560715969,
+          "SH688382": 94629.80857580503,
+          "SH688503": 69127.85077009274,
+          "SZ002859": 15998.92814187816,
+          "SH688800": 94477.78155214888,
+          "SH605198": 22333.49247800166,
+          "SH603950": 32850.94396718989
+        }
+      },
+      "signal_date": "2026-11-30",
+      "fit_asof": "2026-11-23",
+      "model_sha256": "1fa98f31e11182454e39ed2518b0cb5b556f338652078d37ccf1fb40b240a954"
     }
   ],
   "trading_dates": [
@@ -1681,7 +1724,8 @@
     "2026-11-25",
     "2026-11-26",
     "2026-11-27",
-    "2026-11-30"
+    "2026-11-30",
+    "2026-12-01"
   ],
   "execution_st_policy": "ST_HISTORY_UNVERIFIED_REFERENCE_ONLY",
   "auction_liquidity_verified": false,
@@ -1692,7 +1736,7 @@
   "website_semantic_sha256": "859e324df8fa9e6ae2183869723c066697b6dc006ce5e753ec2e3342d530af5a",
   "account_contract_sha256": "fd4ca78d2072ed18b726c53d3b0679952d6a68c88e3e0944485d6266f09a3197",
   "identity_schema_version": 2,
-  "provider_archive_sha256": "3141715921ed93771b1c0e41db8007c1b1331f6329cfb53a19fd6e1884aefa21",
+  "provider_archive_sha256": "2747c626096089dfb24472e24a9dc4b4d7133e1289b237d62050eac73d9be73e",
   "fit_receipts": [
     {
       "fit_asof": "2026-09-30",
@@ -1724,7 +1768,7 @@
     },
     {
       "fit_asof": "2026-11-23",
-      "signal_end": "2026-11-30",
+      "signal_end": "2026-12-01",
       "profile": "c98856b4_top10_drop1",
       "model_sha256": "1fa98f31e11182454e39ed2518b0cb5b556f338652078d37ccf1fb40b240a954",
       "training_contract": {
@@ -1738,7 +1782,7 @@
     }
   ],
   "fit_receipt_version": 2,
-  "total_fees": 6673.589999999999,
+  "total_fees": 6809.089999999999,
   "broker_fills_certified": false,
   "live_trading_approved": false
 }
