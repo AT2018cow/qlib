@@ -55,12 +55,6 @@ h1, h2, h3, p { margin-top: 0; }
   margin-bottom: 30px;
   border-bottom: 1px solid var(--border);
 }
-.dashboard-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 12px;
-}
-.dashboard-header .brand { justify-self: start; }
 .brand {
   display: inline-flex;
   align-items: center;
@@ -266,6 +260,15 @@ h1, h2, h3, p { margin-top: 0; }
   padding: 22px 25px 19px;
   border-bottom: 1px solid var(--border);
 }
+#ranking { overflow: visible; }
+.ranking-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.ranking-head .panel-note { justify-self: end; text-align: right; }
+.ranking-body { overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
 .panel-kicker {
   margin: 0 0 5px;
   color: var(--quiet);
@@ -561,6 +564,10 @@ h1, h2, h3, p { margin-top: 0; }
   background: var(--surface);
   box-shadow: 0 12px 36px #0008;
 }
+.calendar-panel[data-above] {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 8px);
+}
 .calendar-month-nav {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) 36px;
@@ -743,7 +750,6 @@ details p { margin: 12px 0 0; }
 @media (max-width: 700px) {
   .shell, .doc-shell { width: min(100% - 28px, 1080px); padding: 17px 0 32px; }
   .topbar { padding-bottom: 16px; margin-bottom: 22px; }
-  .dashboard-header { grid-template-columns: minmax(0, 1fr) auto; }
   .brand { font-size: 13px; }
   .hero { margin-bottom: 20px; }
   .hero h1 { font-size: clamp(29px, 8vw, 36px); line-height: 1.19; }
@@ -761,6 +767,7 @@ details p { margin: 12px 0 0; }
   .stat-card { padding: 12px 9px; }
   .stat-value { font-size: 15px; }
   .panel-head { padding: 17px 17px 15px; flex-direction: column; align-items: flex-start; gap: 10px; }
+  .ranking-head { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .panel-head h2 { font-size: 20px; }
   .panel-note { text-align: left; }
   .rebalance-head { padding: 15px 16px 11px; flex-direction: column; align-items: flex-start; gap: 6px; }

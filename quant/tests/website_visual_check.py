@@ -219,23 +219,24 @@ def inspect_viewport(browser, base_url, width: int):
     assert page.locator("#stat-lineage").inner_text() == "定型优选策略"
     # These must be actual visible labels, not title-only tooltips on touchscreens.
     ranking = page.locator("#ranking")
-    header = page.locator(".dashboard-header")
+    header = ranking.locator(".ranking-head")
     calendar_toggle = header.locator("#calendar-toggle")
     calendar = page.locator("#ranking-calendar")
     performance = page.locator("#performance")
     ranking_box = ranking.bounding_box()
     toggle_box = calendar_toggle.bounding_box()
     header_box = header.bounding_box()
-    brand_box = header.locator(".brand").bounding_box()
+    title_box = header.locator("#ranking-title").bounding_box()
     performance_box = performance.bounding_box()
-    assert ranking_box and toggle_box and header_box and brand_box and performance_box
-    assert abs(toggle_box["x"] + toggle_box["width"] - header_box["x"] - header_box["width"]) < 1
+    assert ranking_box and toggle_box and header_box and title_box and performance_box
+    padd = header.evaluate("el => parseFloat(getComputedStyle(el).paddingRight)")
+    assert abs(toggle_box["x"] + toggle_box["width"] - header_box["x"] - header_box["width"] + padd) < 1
     if width <= 700:
-        assert abs(toggle_box["x"] - header_box["x"]) < 1
-        assert toggle_box["y"] >= brand_box["y"] + brand_box["height"]
+        assert abs(toggle_box["x"] - title_box["x"]) < 1
+        assert toggle_box["y"] >= title_box["y"] + title_box["height"]
     else:
-        assert abs(toggle_box["y"] + toggle_box["height"] / 2 - brand_box["y"] - brand_box["height"] / 2) < 1
-    assert toggle_box["y"] + toggle_box["height"] <= ranking_box["y"] + 1
+        assert abs(toggle_box["y"] + toggle_box["height"] / 2 - title_box["y"] - title_box["height"] / 2) < 1
+    assert toggle_box["y"] + toggle_box["height"] <= header_box["y"] + header_box["height"]
     assert ranking_box["y"] + ranking_box["height"] <= performance_box["y"] + 1
     expect(calendar_toggle).to_contain_text("2026.12.03")
     expect(calendar_toggle).to_contain_text("最新")
@@ -276,6 +277,21 @@ def inspect_viewport(browser, base_url, width: int):
         assert stock_rows.first.locator(".sparkline-svg").is_visible()
     OUT.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(OUT / f"dashboard-fixture-invalid-{width}.png"), full_page=True)
+    if width == 390:
+        page.evaluate(
+            """() => {
+            const bottom = document.querySelector('#calendar-toggle').getBoundingClientRect().bottom;
+            window.scrollTo({top: scrollY + bottom - innerHeight + 60, behavior: 'instant'});
+        }"""
+        )
+        calendar_toggle.click()
+        expect(calendar).to_have_attribute("data-above", "")
+        anchor = calendar_toggle.bounding_box()
+        popup = calendar.bounding_box()
+        assert anchor and popup and popup["y"] >= 0
+        assert abs(popup["y"] + popup["height"] - anchor["y"] + 8) < 1
+        calendar_toggle.press("Escape")
+    header.evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     calendar_toggle.press("Enter")
     expect(calendar_toggle).to_have_attribute("aria-expanded", "true")
     expect(page.locator("#calendar-month")).to_have_value("2026-12")
@@ -283,7 +299,8 @@ def inspect_viewport(browser, base_url, width: int):
     expect(page.locator("#calendar-days button")).to_have_count(2)
     expect(page.locator("#calendar-newer")).to_be_disabled()
     panel_box = calendar.bounding_box()
-    assert panel_box and panel_box["x"] >= 0 and panel_box["x"] + panel_box["width"] <= width
+    toggle_box = calendar_toggle.bounding_box()
+    assert toggle_box and panel_box and panel_box["x"] >= 0 and panel_box["x"] + panel_box["width"] <= width
     assert abs(panel_box["y"] - toggle_box["y"] - toggle_box["height"] - 8) < 1
     if width <= 700:
         assert abs(panel_box["x"] - toggle_box["x"]) < 1

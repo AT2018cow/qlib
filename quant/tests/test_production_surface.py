@@ -97,8 +97,8 @@ def test_public_site_uses_shared_stylesheet():
     methodology = (ROOT / "quant" / "website" / "methodology.html").read_text()
     styles = ROOT / "quant" / "website" / "styles.css"
     assert styles.is_file()
-    assert 'href="styles.css?v=24"' in index
-    assert 'href="styles.css?v=24"' in methodology
+    assert 'href="styles.css?v=25"' in index
+    assert 'href="styles.css?v=25"' in methodology
 
 
 def test_dashboard_dark_theme_and_responsive_layout():
@@ -111,7 +111,7 @@ def test_dashboard_dark_theme_and_responsive_layout():
     assert ".table-wrap { display: none; }" in styles
     assert ".mobile-cards { display: grid;" in styles
     assert ".doc-grid { grid-template-columns: 1fr;" in styles
-    assert 'src="app.js?v=51"' in index
+    assert 'src="app.js?v=52"' in index
 
 
 def test_rebalance_distinguishes_drop1_sells_from_ranked_out_holdings():

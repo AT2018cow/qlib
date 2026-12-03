@@ -169,7 +169,8 @@ test('forward return follows the selected historical ranking date', () => {
 test('date selection is latest-request-wins and the calendar precedes the ranking', () => {
   assert.match(source, /if \(request !== latestDateRequest\) return;/);
   assert.match(source, /aria-pressed="\$\{date === selectedDate\}"/);
-  assert.ok(source.indexOf('id="ranking-calendar"') < source.indexOf('id="ranking"'));
+  assert.ok(source.indexOf('id="ranking"') < source.indexOf('id="ranking-calendar"'));
+  assert.ok(source.indexOf('id="ranking-calendar"') < source.indexOf('id="signal-rows"'));
   assert.ok(source.indexOf('id="ranking"') < source.indexOf('id="performance"'));
   assert.doesNotMatch(source, /id="ranking-date"/);
   assert.doesNotMatch(source, /id="ranking-return"/);

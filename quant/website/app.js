@@ -963,7 +963,7 @@ function pageShell() {
 
   return `
     <main class="shell">
-      <header class="topbar dashboard-header">
+      <header class="topbar">
         <a class="brand" href="./">
           <span class="brand-mark">Q</span>
           <span>Qlib Signal Lab</span>
@@ -971,28 +971,6 @@ function pageShell() {
         <nav class="topnav" aria-label="网站导航">
           <a class="nav-link" href="methodology.html">方法论</a>
         </nav>
-        <div class="calendar-picker" id="calendar-picker">
-          <button type="button" id="calendar-toggle" class="calendar-toggle" aria-expanded="false" aria-controls="ranking-calendar">
-            <span class="calendar-label">榜单日期</span>
-            <strong id="stat-date">—</strong>
-            <span id="calendar-badge" class="calendar-badge" hidden>最新</span>
-            <span class="calendar-caret" aria-hidden="true"></span>
-          </button>
-          <section id="ranking-calendar" class="calendar-panel" aria-label="榜单日历" hidden>
-            <div class="calendar-month-nav">
-              <button type="button" id="calendar-older" aria-label="较早月份"></button>
-              <select id="calendar-month" aria-label="选择月份"></select>
-              <button type="button" id="calendar-newer" aria-label="较新月份"></button>
-            </div>
-            <table class="calendar-table" aria-label="当月榜单日期">
-              <thead><tr>${Array.from('一二三四五六日', day => `<th scope="col" abbr="星期${day}">${day}</th>`).join('')}</tr></thead>
-              <tbody id="calendar-days"></tbody>
-            </table>
-            <div class="calendar-footer">
-              <button type="button" id="calendar-latest">回到最新</button>
-            </div>
-          </section>
-        </div>
       </header>
 
       <section class="hero">
@@ -1030,33 +1008,53 @@ function pageShell() {
       </section>
 
       <section class="panel" id="ranking">
-        <div class="panel-head">
-          <div>
-            <h2 id="ranking-title">Top ${currentPool.topk}</h2>
-          </div>
-          <div class="panel-note">
-            <div id="artifact-status"></div>
+        <div class="panel-head ranking-head">
+          <h2 id="ranking-title">Top ${currentPool.topk}</h2>
+          <div class="panel-note" id="artifact-status" role="status"></div>
+          <div class="calendar-picker" id="calendar-picker">
+            <button type="button" id="calendar-toggle" class="calendar-toggle" aria-expanded="false" aria-controls="ranking-calendar">
+              <span class="calendar-label">榜单日期</span>
+              <strong id="stat-date">—</strong>
+              <span id="calendar-badge" class="calendar-badge" hidden>最新</span>
+              <span class="calendar-caret" aria-hidden="true"></span>
+            </button>
+            <section id="ranking-calendar" class="calendar-panel" aria-label="榜单日历" hidden>
+              <div class="calendar-month-nav">
+                <button type="button" id="calendar-older" aria-label="较早月份"></button>
+                <select id="calendar-month" aria-label="选择月份"></select>
+                <button type="button" id="calendar-newer" aria-label="较新月份"></button>
+              </div>
+              <table class="calendar-table" aria-label="当月榜单日期">
+                <thead><tr>${Array.from('一二三四五六日', day => `<th scope="col" abbr="星期${day}">${day}</th>`).join('')}</tr></thead>
+                <tbody id="calendar-days"></tbody>
+              </table>
+              <div class="calendar-footer">
+                <button type="button" id="calendar-latest">回到最新</button>
+              </div>
+            </section>
           </div>
         </div>
-        <div class="table-wrap">
-          <table class="signal-table">
-            <thead>
-              <tr><th>排名</th><th>代码</th><th>名称</th><th id="th-pred-horizon" title="模型原始回归评分，仅用于横截面排序；不是预期涨幅">${currentPool.horizonDays}日评分</th><th>排名变化</th><th>近60日</th></tr>
-            </thead>
-            <tbody id="signal-rows"></tbody>
-          </table>
-        </div>
-        <p class="muted ranking-score-note">榜单与模拟账户使用同一套模型原始排名（合同 v2）：公开榜单等于完整排名前 TopK，不因 T 日收盘涨跌停删榜或补位；涨跌停仅作状态提示，U 日开盘能否成交由执行规则判定。模型评分为原始回归输出，仅用于横截面排序，不代表预期涨幅或校准收益率。</p>
-        <div id="mobile-cards" class="mobile-cards"></div>
-        <div id="rebalance" class="rebalance-block" hidden>
-          <div class="rebalance-head">
-            <div>
-              <div class="panel-kicker" id="rebalance-kicker">Top ${currentPool.topk} · Drop${currentPool.nd}</div>
-              <h3 id="rebalance-title">本期调仓</h3>
+        <div class="ranking-body">
+          <div class="table-wrap">
+            <table class="signal-table">
+              <thead>
+                <tr><th>排名</th><th>代码</th><th>名称</th><th id="th-pred-horizon" title="模型原始回归评分，仅用于横截面排序；不是预期涨幅">${currentPool.horizonDays}日评分</th><th>排名变化</th><th>近60日</th></tr>
+              </thead>
+              <tbody id="signal-rows"></tbody>
+            </table>
+          </div>
+          <p class="muted ranking-score-note">榜单与模拟账户使用同一套模型原始排名（合同 v2）：公开榜单等于完整排名前 TopK，不因 T 日收盘涨跌停删榜或补位；涨跌停仅作状态提示，U 日开盘能否成交由执行规则判定。模型评分为原始回归输出，仅用于横截面排序，不代表预期涨幅或校准收益率。</p>
+          <div id="mobile-cards" class="mobile-cards"></div>
+          <div id="rebalance" class="rebalance-block" hidden>
+            <div class="rebalance-head">
+              <div>
+                <div class="panel-kicker" id="rebalance-kicker">Top ${currentPool.topk} · Drop${currentPool.nd}</div>
+                <h3 id="rebalance-title">本期调仓</h3>
+              </div>
+              <div class="panel-note" id="rebalance-note"></div>
             </div>
-            <div class="panel-note" id="rebalance-note"></div>
+            <div id="rebalance-body"></div>
           </div>
-          <div id="rebalance-body"></div>
         </div>
       </section>
 
@@ -1135,9 +1133,16 @@ async function main() {
   const calendarDays = document.getElementById('calendar-days');
   const calendarLatest = document.getElementById('calendar-latest');
 
+  function positionCalendar() {
+    const { top, bottom } = calendarToggle.getBoundingClientRect();
+    const spaceBelow = document.documentElement.clientHeight - bottom;
+    calendar.toggleAttribute('data-above', spaceBelow < calendar.offsetHeight + 8 && top > spaceBelow);
+  }
+
   function setCalendarOpen(open) {
     calendar.hidden = !open;
     calendarToggle.setAttribute('aria-expanded', String(open));
+    if (open) positionCalendar();
   }
 
   function showCalendarMonth() {
@@ -1145,6 +1150,7 @@ async function main() {
     calendarOlder.disabled = calendarMonth.selectedIndex === calendarMonth.length - 1;
     calendarNewer.disabled = calendarMonth.selectedIndex === 0;
     calendarLatest.disabled = selectedDate === dates[0]?.date && calendarMonth.selectedIndex === 0;
+    if (!calendar.hidden) positionCalendar();
   }
 
   function updateCalendar() {
