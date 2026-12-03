@@ -963,44 +963,42 @@ function pageShell() {
 
   return `
     <main class="shell">
-      <nav class="topbar">
+      <header class="topbar dashboard-header">
         <a class="brand" href="./">
           <span class="brand-mark">Q</span>
           <span>Qlib Signal Lab</span>
         </a>
-        <div class="topnav">
+        <nav class="topnav" aria-label="网站导航">
           <a class="nav-link" href="methodology.html">方法论</a>
+        </nav>
+        <div class="calendar-picker" id="calendar-picker">
+          <button type="button" id="calendar-toggle" class="calendar-toggle" aria-expanded="false" aria-controls="ranking-calendar">
+            <span class="calendar-label">榜单日期</span>
+            <strong id="stat-date">—</strong>
+            <span id="calendar-badge" class="calendar-badge" hidden>最新</span>
+            <span class="calendar-caret" aria-hidden="true"></span>
+          </button>
+          <section id="ranking-calendar" class="calendar-panel" aria-label="榜单日历" hidden>
+            <div class="calendar-month-nav">
+              <button type="button" id="calendar-older" aria-label="较早月份"></button>
+              <select id="calendar-month" aria-label="选择月份"></select>
+              <button type="button" id="calendar-newer" aria-label="较新月份"></button>
+            </div>
+            <table class="calendar-table" aria-label="当月榜单日期">
+              <thead><tr>${Array.from('一二三四五六日', day => `<th scope="col" abbr="星期${day}">${day}</th>`).join('')}</tr></thead>
+              <tbody id="calendar-days"></tbody>
+            </table>
+            <div class="calendar-footer">
+              <button type="button" id="calendar-latest">回到最新</button>
+            </div>
+          </section>
         </div>
-      </nav>
+      </header>
 
       <section class="hero">
         <div class="hero-copy">
           <div class="eyebrow"><span class="status-dot"></span> A股主流宽基量化多因子选股</div>
-          <div class="signal-controls">
-            <div class="pool-switcher" role="tablist" aria-label="选择指数股票池">${poolTabs}</div>
-            <div class="calendar-picker" id="calendar-picker">
-              <button type="button" id="calendar-toggle" class="calendar-toggle" aria-expanded="false" aria-controls="ranking-calendar">
-                <span class="calendar-label">榜单日期</span>
-                <strong id="stat-date">—</strong>
-                <span id="calendar-badge" class="calendar-badge" hidden>最新</span>
-                <span class="calendar-caret" aria-hidden="true"></span>
-              </button>
-              <section id="ranking-calendar" class="calendar-panel" aria-label="榜单日历" hidden>
-                <div class="calendar-month-nav">
-                  <button type="button" id="calendar-older" aria-label="较早月份"></button>
-                  <select id="calendar-month" aria-label="选择月份"></select>
-                  <button type="button" id="calendar-newer" aria-label="较新月份"></button>
-                </div>
-                <table class="calendar-table" aria-label="当月榜单日期">
-                  <thead><tr>${Array.from('一二三四五六日', day => `<th scope="col" abbr="星期${day}">${day}</th>`).join('')}</tr></thead>
-                  <tbody id="calendar-days"></tbody>
-                </table>
-                <div class="calendar-footer">
-                  <button type="button" id="calendar-latest">回到最新</button>
-                </div>
-              </section>
-            </div>
-          </div>
+          <div class="pool-switcher" role="tablist" aria-label="选择指数股票池">${poolTabs}</div>
           <h1><span id="hero-pool-name">${currentPool.label}</span><span>每日选股信号</span></h1>
           <p class="hero-lede" id="hero-lede">LightGBM + Alpha158 量价模型，T 日收盘后生成指数成分股 Top ${currentPool.topk} 信号，T+1 开盘使用。</p>
         </div>

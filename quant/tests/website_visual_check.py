@@ -219,13 +219,22 @@ def inspect_viewport(browser, base_url, width: int):
     assert page.locator("#stat-lineage").inner_text() == "定型优选策略"
     # These must be actual visible labels, not title-only tooltips on touchscreens.
     ranking = page.locator("#ranking")
-    calendar_toggle = page.locator("#calendar-toggle")
+    header = page.locator(".dashboard-header")
+    calendar_toggle = header.locator("#calendar-toggle")
     calendar = page.locator("#ranking-calendar")
     performance = page.locator("#performance")
     ranking_box = ranking.bounding_box()
     toggle_box = calendar_toggle.bounding_box()
+    header_box = header.bounding_box()
+    brand_box = header.locator(".brand").bounding_box()
     performance_box = performance.bounding_box()
-    assert ranking_box and toggle_box and performance_box
+    assert ranking_box and toggle_box and header_box and brand_box and performance_box
+    assert abs(toggle_box["x"] + toggle_box["width"] - header_box["x"] - header_box["width"]) < 1
+    if width <= 700:
+        assert abs(toggle_box["x"] - header_box["x"]) < 1
+        assert toggle_box["y"] >= brand_box["y"] + brand_box["height"]
+    else:
+        assert abs(toggle_box["y"] + toggle_box["height"] / 2 - brand_box["y"] - brand_box["height"] / 2) < 1
     assert toggle_box["y"] + toggle_box["height"] <= ranking_box["y"] + 1
     assert ranking_box["y"] + ranking_box["height"] <= performance_box["y"] + 1
     expect(calendar_toggle).to_contain_text("2026.12.03")
@@ -275,7 +284,11 @@ def inspect_viewport(browser, base_url, width: int):
     expect(page.locator("#calendar-newer")).to_be_disabled()
     panel_box = calendar.bounding_box()
     assert panel_box and panel_box["x"] >= 0 and panel_box["x"] + panel_box["width"] <= width
-    assert panel_box["y"] >= toggle_box["y"] + toggle_box["height"]
+    assert abs(panel_box["y"] - toggle_box["y"] - toggle_box["height"] - 8) < 1
+    if width <= 700:
+        assert abs(panel_box["x"] - toggle_box["x"]) < 1
+    else:
+        assert abs(panel_box["x"] + panel_box["width"] - toggle_box["x"] - toggle_box["width"]) < 1
     if width in (1440, 390, 320):
         calendar.screenshot(path=str(OUT / f"calendar-{width}.png"))
     page.locator("#calendar-older").press("Escape")
