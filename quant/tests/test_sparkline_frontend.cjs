@@ -168,7 +168,7 @@ test('forward return follows the selected historical ranking date', () => {
 
 test('date selection is latest-request-wins and the daily ranking leads the archive', () => {
   assert.match(source, /if \(request !== latestDateRequest\) return;/);
-  assert.match(source, /btn\.setAttribute\('aria-pressed', String\(active\)\)/);
+  assert.match(source, /entry\.setAttribute\('aria-pressed', String\(entry\.dataset\.date === selectedDate\)\)/);
   assert.ok(source.indexOf('id="ranking"') < source.indexOf('id="history"'));
   assert.ok(source.indexOf('id="history"') < source.indexOf('id="performance"'));
   assert.ok(source.indexOf('id="signal-rows"') < source.indexOf('id="history"'));
@@ -178,7 +178,7 @@ test('date selection is latest-request-wins and the daily ranking leads the arch
   const css = fs.readFileSync(path.join(root, 'website', 'styles.css'), 'utf8');
   assert.match(css, /@media \(min-width: 701px\) and \(max-width: 860px\)/);
   assert.match(css, /\.performance-axis\s*\{/);
-  assert.match(css, /overscroll-behavior-x: contain/);
+  assert.match(css, /\.history-log\s*\{/);
   assert.match(css, /\.performance-line\s*\{\s*fill:\s*none;/);
   assert.doesNotMatch(css, /\.performance-line\.(gain|loss),\s*\.performance-dot\./);
 });
@@ -209,7 +209,7 @@ test('sparkline placeholders explain missing, discontinuous and loading data vis
 });
 
 test('Pages index replaces weekday probing and first-render barrier', () => {
-  assert.match(source, /available_dates\.json/);
+  assert.match(source, /available_dates_v2\.json/);
   assert.match(source, /fetch\(url, \{ cache: fresh \? 'no-cache' : 'default' \}\)/);
   assert.doesNotMatch(source, /cache: 'no-store'/);
   assert.doesNotMatch(source, /for \(let i = 0; i < 45; i\+\+\)/);
@@ -380,7 +380,7 @@ test('rebalance separates Drop1 sells from ranked-out holdings', () => {
   const rebalanceStart = source.indexOf('id="rebalance"');
   const historyStart = source.indexOf('id="history"');
   assert.ok(rankingStart >= 0 && rebalanceStart > rankingStart && historyStart > rebalanceStart);
-  assert.match(source, /renderRebalance\(rebalance, prevDateInfo \? prevDateInfo\.date : null\)/);
+  assert.match(source, /renderRebalance\(rebalance, previousDate \?\? null\)/);
   assert.match(source, /最多调出 \$\{model\.nd \|\| 1\} 只/);
   const css = fs.readFileSync(path.join(root, 'website', 'styles.css'), 'utf8');
   assert.match(css, /\.rebalance-block\[hidden\]\s*\{\s*display:\s*none;/);

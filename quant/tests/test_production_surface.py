@@ -97,8 +97,8 @@ def test_public_site_uses_shared_stylesheet():
     methodology = (ROOT / "quant" / "website" / "methodology.html").read_text()
     styles = ROOT / "quant" / "website" / "styles.css"
     assert styles.is_file()
-    assert 'href="styles.css?v=21"' in index
-    assert 'href="styles.css?v=21"' in methodology
+    assert 'href="styles.css?v=22"' in index
+    assert 'href="styles.css?v=22"' in methodology
 
 
 def test_dashboard_dark_theme_and_responsive_layout():
@@ -111,7 +111,7 @@ def test_dashboard_dark_theme_and_responsive_layout():
     assert ".table-wrap { display: none; }" in styles
     assert ".mobile-cards { display: grid;" in styles
     assert ".doc-grid { grid-template-columns: 1fr;" in styles
-    assert 'src="app.js?v=48"' in index
+    assert 'src="app.js?v=49"' in index
 
 
 def test_rebalance_distinguishes_drop1_sells_from_ranked_out_holdings():
@@ -151,7 +151,9 @@ def test_pages_builds_forward_performance_artifact():
     assert '--output "_site/signals/${market}_forward_performance.json"' in workflow
     assert "test -s _site/signals/csi1000_forward_performance.json" in workflow
     assert "quant/website/build_index.py" in workflow
-    assert "test -s _site/signals/available_dates.json" in workflow
+    assert '--legacy-output "_site/signals/available_dates${suffix}.json"' in workflow
+    assert 'test -s "_site/signals/available_dates${suffix}.json"' in workflow
+    assert 'test -s "_site/signals/available_dates_v2${suffix}.json"' in workflow
 
 
 def test_missing_history_metadata_is_not_fabricated():

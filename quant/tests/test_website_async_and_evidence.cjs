@@ -5,6 +5,36 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../website/app.js'), 'utf8');
 
+test('monthly history shows published dates and keeps its comparison date out of the log', () => {
+  const parts = [
+    ['function parseDateIndex(', 'async function loadDateContext('],
+    ['function dateKeyToUTC(', 'function normalizeWebsiteSimulation('],
+    ['function renderHistoryMonths(', 'function pageShell('],
+  ];
+  const { parseDateIndex, renderHistoryMonths, renderHistoryLog } = vm.runInNewContext(
+    parts.map(([start, end]) => source.slice(source.indexOf(start), source.indexOf(end))).join('\n') +
+    ';({ parseDateIndex, renderHistoryMonths, renderHistoryLog })',
+    { sanitizeNameMap: value => value, formatDate: value => value },
+  );
+  const manifest = {
+    version: 2, dates: ['2026-12-03', '2026-11-30', '2026-11-02'],
+    comparison_date: '2026-10-30', backfill_dates: ['2026-11-02'], names: {},
+  };
+  const index = parseDateIndex(manifest);
+  assert.equal(index.comparisonDate, '2026-10-30');
+  assert.match(renderHistoryMonths(index.dates), /2026-12.*2026-11/);
+  const log = renderHistoryLog(index.dates, '2026-11', '2026-11-02');
+  assert.match(log, /2026-11-30[\s\S]*aria-pressed="true"[\s\S]*2026-11-02[\s\S]*回补/);
+  assert.doesNotMatch(log, /2026-12-03|2026-10-30/);
+  assert.equal(parseDateIndex({ ...manifest, comparison_date: '2026-11-30' }), null);
+  assert.equal(parseDateIndex({ ...manifest, dates: ['2026-02-30'] }), null);
+
+  const oldDates = Array.from({ length: 25 }, (_, i) => `2026-11-${String(30 - i).padStart(2, '0')}`);
+  const legacy = parseDateIndex({ version: 1, dates: oldDates, names: {} });
+  assert.equal(legacy.dates.length, 24);
+  assert.equal(legacy.comparisonDate, oldDates[24]);
+});
+
 test('segmented NAV preserves ST fallback and backfill identity', () => {
   const start = source.indexOf('const FORWARD_START');
   const end = source.indexOf('function isWinnerCanonical', start);
@@ -57,7 +87,8 @@ test('old CSV cannot repaint while the next market index is pending or empty', a
     loadForwardPerformance: () => Promise.resolve({ status: 'awaiting_first_valuation', points: [] }),
     loadAvailableDates: pool => pool?.key === 'b' ? nextIndex.promise :
       Promise.resolve({ dates: [{ date: '2026-11-03' }], nameMap: {} }),
-    pageShell: () => '', savePool() {}, portfolioLabel: () => '', renderHistoryButtons: () => '',
+    pageShell: () => '', savePool() {}, portfolioLabel: () => '',
+    renderHistoryMonths: () => '', renderHistoryLog: () => '',
     fetchText: () => csv.promise, parseCSV: () => [{ instrument: 'OLD', rank: 1, score: 1 }],
     loadDateContext: () => Promise.resolve({}), renderForwardPerformance() {},
     buildRebalance: () => [], renderRebalance() {}, buildRows: rows => rows,

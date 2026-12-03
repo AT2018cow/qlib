@@ -13,14 +13,13 @@ import shutil
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zoneinfo import ZoneInfo
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts" / "website-visual-qa"
@@ -40,9 +39,7 @@ def make_fixture(root: Path):
     shutil.copytree(ROOT / "quant" / "website", root, dirs_exist_ok=True)
     signals = root / "signals"
     signals.mkdir(exist_ok=True)
-    latest = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    while latest.weekday() >= 5:
-        latest -= timedelta(days=1)
+    latest = date(2026, 12, 3)
     days = business_dates(60, latest)
     codes = ["SH688146", "SH605376", "SZ301175"] + ["SH60" + str(i).zfill(4) for i in range(17)]
     stocks = {}
@@ -67,7 +64,7 @@ def make_fixture(root: Path):
     # The older ranking contains two codes absent from the latest one: one is
     # the actual Drop1 sell, the other stays held outside the current Top 10.
     previous_codes = codes[:-2] + ["SH609998", "SH609999"]
-    for offset, selected in enumerate((days[-1], days[-2])):
+    for offset, selected in enumerate((days[-1], days[-2], days[-3])):
         key = selected.isoformat()
         selected_codes = previous_codes if offset else codes
         for mkt, sfx, pit_cnt in (("csi1000", "", 1000), ("csi500", "_csi500", 500), ("csi300", "_csi300", 300)):
@@ -137,15 +134,15 @@ def make_fixture(root: Path):
                 }
                 (signals / f"{key}_mvp_metadata{sfx}.json").write_text(json.dumps(metadata))
             (signals / f"{key}_paper_portfolio{sfx}.json").write_text(json.dumps(paper))
-    waiting = {
-        "start_date": "2026-10-12",
+    unrecognized_account = {
+        "start_date": "2026-09-30",
         "status": "awaiting_first_valuation",
         "latest_date": None,
         "cumulative_return": None,
         "points": [],
     }
     for mkt, sfx in (("csi1000", ""), ("csi500", "_csi500"), ("csi300", "_csi300")):
-        (signals / f"{mkt}_forward_performance.json").write_text(json.dumps(waiting))
+        (signals / f"{mkt}_forward_performance.json").write_text(json.dumps(unrecognized_account))
         subprocess.run(
             [
                 sys.executable,
@@ -155,6 +152,8 @@ def make_fixture(root: Path):
                 "--market",
                 mkt,
                 "--output",
+                str(signals / f"available_dates_v2{sfx}.json"),
+                "--legacy-output",
                 str(signals / f"available_dates{sfx}.json"),
             ],
             check=True,
@@ -176,10 +175,29 @@ def inspect_viewport(browser, base_url, width: int):
         "response",
         lambda response: statuses.append((response.url, response.status)) if "/signals/" in response.url else None,
     )
+    page.add_init_script(
+        """
+        const nativeFetch = window.fetch.bind(window);
+        const loadOldest = new Promise(resolve => { window.releaseOldestRanking = resolve; });
+        const loadForward = new Promise(resolve => { window.releaseForward = resolve; });
+        window.fetch = (url, opts) => {
+          if (String(url).endsWith('2026-12-01_top20_lgb158_csi300.csv')) {
+            return loadOldest.then(() => nativeFetch(url, opts));
+          }
+          if (String(url).endsWith('csi300_forward_performance.json')) {
+            return loadForward.then(() => nativeFetch(url, opts));
+          }
+          return nativeFetch(url, opts);
+        };
+        """
+    )
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
     page.locator("#signal-rows tr").first.wait_for(state="attached", timeout=20000)
     assert page.locator("#signal-rows tr").count() == 20
     page.wait_for_function("document.getElementById('stat-lineage')?.textContent === '定型优选策略'")
+    expect(page.locator("#forward-return")).to_have_text("待开始")
+    page.evaluate("window.releaseForward()")
+    expect(page.locator("#forward-return")).to_have_text("数据异常")
     assert len(signals_requests) == 7, signals_requests
     assert all(status == 200 for _, status in statuses), statuses
     assert not any("code_name_map.csv" in url for url in signals_requests)
@@ -191,16 +209,15 @@ def inspect_viewport(browser, base_url, width: int):
       cards: getComputedStyle(document.querySelector('.mobile-cards')).display,
       background: getComputedStyle(document.body).backgroundColor,
       chartWidth: document.querySelector('.stock-card .sparkline-svg')?.getBoundingClientRect().width,
-      dateRail: getComputedStyle(document.querySelector('.history-buttons')).overflowX,
+      historyOverflow: document.querySelector('#history-log').scrollWidth - document.querySelector('#history-log').clientWidth,
     })"""
     )
     assert actual["overflow"] <= 1, f"{width}px horizontal overflow: {actual}"
     assert actual["background"] == "rgb(12, 18, 27)", actual
-    assert actual["dateRail"] == "auto", actual
+    assert actual["historyOverflow"] <= 1, actual
     assert (actual["table"] == "none") == (width <= 860), actual
     assert (actual["cards"] == "grid") == (width <= 860), actual
     assert not errors, errors
-    assert page.locator("#forward-return").inner_text() == "待开始"
     assert page.locator("#stat-lineage").inner_text() == "定型优选策略"
     # These must be actual visible labels, not title-only tooltips on touchscreens.
     ranking = page.locator("#ranking")
@@ -247,12 +264,19 @@ def inspect_viewport(browser, base_url, width: int):
         assert "价格不连续" in stock_rows.nth(19).locator(".spark").inner_text()
         assert stock_rows.first.locator(".sparkline-svg").is_visible()
     OUT.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(OUT / f"dashboard-fixture-awaiting-{width}.png"), full_page=True)
-    date_button = page.locator(".date-btn").nth(1)
+    page.screenshot(path=str(OUT / f"dashboard-fixture-invalid-{width}.png"), full_page=True)
+    date_button = page.locator(".history-entry").last
     date_button.scroll_into_view_if_needed()
     ranking_top_before = page.evaluate("document.querySelector('#ranking').getBoundingClientRect().top")
     date_button.click()
+    expect(date_button).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#signal-rows tr").first).to_be_hidden()
+    expect(page.locator("#mobile-cards .stock-card").first).to_be_hidden()
+    expect(rebalance).to_be_hidden()
+    expect(page.locator("#artifact-status")).to_contain_text("2026.12.01")
+    page.evaluate("window.releaseOldestRanking()")
     page.wait_for_function("document.getElementById('stat-lineage')?.textContent === '历史 / 未核验'")
+    expect(page.locator("#stat-date")).to_have_text("2026.12.01")
     assert page.locator("#signal-rows tr").first.locator(".tag").inner_text() == "无对照"
     assert page.locator("#rebalance").is_hidden(), "the oldest visible date has no comparison date"
     # Selecting an archive date must not scroll the page back up to #ranking.
@@ -261,14 +285,14 @@ def inspect_viewport(browser, base_url, width: int):
         "date switch jumped to #ranking: " f"before={ranking_top_before:.1f}, after={ranking_top_after:.1f}"
     )
     after_history = len(signals_requests)
-    assert after_history == initial_requests + 3, signals_requests
+    assert after_history == initial_requests + 4, signals_requests
     metadata_404s = [
         url for url, status in statuses if re.search(r"_mvp_metadata(_csi500|_csi300)?\.json$", url) and status == 404
     ]
     assert len(metadata_404s) == 1, statuses
     if width in (390, 320):
         page.screenshot(path=str(OUT / f"dashboard-fixture-historical-{width}.png"), full_page=True)
-    page.locator(".date-btn").first.click()
+    page.locator(".history-entry").first.click()
     page.wait_for_function("document.getElementById('stat-lineage')?.textContent === '定型优选策略'")
     assert len(signals_requests) == after_history, "previously loaded context should be cached"
     page.close()
@@ -315,21 +339,65 @@ def main():
                 print("PASS delayed chart: Top20 visible before lineage/chart response")
 
                 # A separate synthetic active-series example covers chart layout.
-                pool_index = json.loads((root / "signals" / "available_dates_csi300.json").read_text())
+                pool_index = json.loads((root / "signals" / "available_dates_v2_csi300.json").read_text())
                 latest_date, previous_date = pool_index["dates"][:2]
+                start_date = "2026-10-08"
+                profile = "59b93929_top10_drop1_10d"
+                trading_dates = [start_date, previous_date, latest_date]
+                navs = [1.0, 1.02, 0.988]
+                points = []
+                for day, nav, previous_nav in zip(trading_dates, navs, [1.0, *navs[:-1]]):
+                    points.append(
+                        {
+                            "date": day,
+                            "data_mode": "CAUSAL_SIMULATION",
+                            "nav": nav,
+                            "daily_return": nav / previous_nav - 1,
+                            "cumulative_return": nav - 1,
+                            "portfolio_value_close": nav * 1000000,
+                            "cost": 0,
+                            "cash": 0,
+                        }
+                    )
                 active = {
-                    "start_date": "2026-10-12",
-                    "inception_date": previous_date,
+                    "schema_version": 3,
+                    "market": "csi300",
+                    "data_mode": "CAUSAL_SIMULATION",
+                    "execution_st_policy": "ST_HISTORY_UNVERIFIED_REFERENCE_ONLY",
+                    "account_identity": {
+                        "market": "csi300",
+                        "profile": profile,
+                        "paper_lineage": profile + "_website_oct08_v2",
+                        "initial_cash": 1000000,
+                        "topk": 10,
+                        "nd": 1,
+                        "horizon": 10,
+                    },
+                    "initial_cash": 1000000,
+                    "initial_nav": 1,
+                    "start_date": start_date,
+                    "inception_date": start_date,
                     "status": "active",
                     "latest_date": latest_date,
                     "cumulative_return": -0.012,
-                    "points": [
-                        {"date": previous_date, "nav": 1.02, "daily_return": 0.02, "cumulative_return": 0.02},
+                    "total_fees": 0,
+                    "source_manifest_sha256": "a" * 64,
+                    "provider_archive_sha256": "b" * 64,
+                    "trading_dates": trading_dates,
+                    "points": points,
+                    "fit_receipts": [
                         {
-                            "date": latest_date,
-                            "nav": 0.988,
-                            "daily_return": 0.988 / 1.02 - 1,
-                            "cumulative_return": -0.012,
+                            "profile": profile,
+                            "fit_asof": "2026-09-30",
+                            "signal_end": previous_date,
+                            "model_sha256": "c" * 64,
+                            "data_prefix_sha256": "d" * 64,
+                            "training_contract": {
+                                "horizon": 10,
+                                "asof": "2026-09-30",
+                                "train_end": "2026-07-31",
+                                "valid_end": "2026-08-31",
+                            },
                         },
                     ],
                 }
@@ -337,14 +405,14 @@ def main():
                 page = browser.new_page(viewport={"width": 390, "height": 844})
                 page.goto(url + "/index.html")
                 page.locator("#signal-rows tr").first.wait_for(state="attached")
-                assert page.locator("#forward-return").inner_text() == "-1.20%"
+                expect(page.locator("#forward-return")).to_have_text("-1.20%")
                 assert page.locator(".performance-svg").count() == 1
                 line_fill = page.locator(".performance-line").evaluate("(el) => getComputedStyle(el).fill")
                 assert line_fill == "none", f"Performance curve must not render as filled polygon: {line_fill}"
                 page.screenshot(path=str(OUT / "dashboard-fixture-active-390.png"), full_page=True)
                 # Selecting the previous ranking date must show that date's
                 # settled return and truncate the curve, not keep the latest.
-                page.locator(".date-btn").nth(1).click()
+                page.locator(".history-entry").nth(1).click()
                 page.wait_for_function("document.getElementById('forward-return')?.textContent === '+2.00%'")
                 assert page.locator("#forward-latest").inner_text().startswith("估值日")
                 assert page.locator(".performance-svg").count() == 1
@@ -357,7 +425,7 @@ def main():
                     page.screenshot(path=str(OUT / f"methodology-{width}.png"), full_page=True)
                     page.close()
                 # Missing index is explicit and does not fan out to weekday probes.
-                (root / "signals" / "available_dates_csi300.json").unlink()
+                (root / "signals" / "available_dates_v2_csi300.json").unlink()
                 page = browser.new_page(viewport={"width": 390, "height": 844})
                 requests = []
                 page.on("request", lambda request: requests.append(request.url) if "/signals/" in request.url else None)

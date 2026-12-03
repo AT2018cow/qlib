@@ -32,10 +32,10 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; }
 a { color: var(--blue); }
-a:focus-visible, button:focus-visible, summary:focus-visible {
+a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 3px solid #95c7ff;
   outline-offset: 3px;
 }
@@ -503,20 +503,77 @@ h1, h2, h3, p { margin-top: 0; }
 .ranking-score-note { margin: 10px 2px 0; }
 .mobile-cards { display: none; }
 
-.history-wrap { padding: 18px 24px 22px; }
-.history-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.date-btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
-  padding: 8px 11px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  transition: background .15s ease, border-color .15s ease;
+/* Keep the history log in place while the selected date replaces the old rows. */
+#ranking[data-loading] :is(#signal-rows, #mobile-cards, #rebalance) {
+  visibility: hidden;
 }
-.date-btn:hover { background: #223449; border-color: #4b6685; color: var(--blue); }
-.date-btn.current { background: var(--blue-soft); color: var(--blue); border-color: #557ca8; font-weight: 720; }
+
+.history-range {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.history-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 14px;
+}
+.history-month {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.history-month select {
+  min-height: 40px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--heading);
+  border-radius: 8px;
+}
+.history-jump {
+  font-size: 12px;
+  text-underline-offset: 3px;
+}
+.history-log {
+  margin: 0;
+  padding: 0 24px 18px;
+  list-style: none;
+}
+.history-log li + li { border-top: 1px solid var(--border); }
+.history-entry {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--heading);
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+  transition: background .15s ease;
+}
+.history-entry:hover { background: var(--surface-soft); }
+.history-entry[aria-pressed="true"] { background: var(--blue-soft); }
+.history-entry-date { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.history-entry time { white-space: nowrap; font-weight: 650; }
+.history-action { color: var(--blue); white-space: nowrap; font-size: 12px; }
+.history-selected, .history-entry[aria-pressed="true"] .history-unselected { display: none; }
+.history-entry[aria-pressed="true"] .history-selected { display: inline; }
+.history-backfill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 11px;
+}
 .callout {
   margin: 0 0 24px;
   padding: 14px 17px;
@@ -716,9 +773,8 @@ details p { margin: 12px 0 0; }
     height: 27px;
     margin-inline: 0;
   }
-  .history-wrap { padding: 15px 16px 18px; }
-  .history-buttons { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
-  .date-btn { white-space: nowrap; flex: 0 0 auto; }
+  .history-head { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  .history-log { padding: 0 16px 16px; }
   .footer { flex-direction: column; align-items: flex-start; gap: 8px; }
   .doc-hero { padding-bottom: 9px; }
   .doc-hero h1 { font-size: 29px; }
@@ -752,9 +808,6 @@ body { background: #0c121b; }
 }
 .signal-table tbody tr:hover { background: #1d2b3b; }
 .signal-table th { background: #182331; }
-.date-btn { background: #192432; }
-.date-btn:hover { background: #26384d; }
-.date-btn.current { background: #213c5e; }
 .doc-nav a:hover { background: #213247; }
 .callout { background: #15202e; }
 
@@ -856,20 +909,6 @@ body { background: #0c121b; }
 }
 
 
-/* Information-first polish: navigation remains one compact, touch-scrollable row. */
-.history-buttons {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-padding-inline: 8px;
-  scrollbar-width: thin;
-  padding-block: 2px 10px;
-}
-.date-btn {
-  flex: 0 0 auto;
-  min-height: 40px;
-  white-space: nowrap;
-}
 .performance-axis {
   display: flex;
   justify-content: space-between;

@@ -2,7 +2,7 @@
 // Historical/research pool artifacts remain in the repository but are not part
 // of the public production surface.
 const CSV_BASE = 'signals';
-const DATE_INDEX_URL = CSV_BASE + '/available_dates.json';
+const DATE_INDEX_URL = CSV_BASE + '/available_dates_v2.json';
 
 const POOLS = {
   csi300: {
@@ -13,7 +13,7 @@ const POOLS = {
     horizonDays: 10,
     topk: 10,
     nd: 1,
-    indexUrl: CSV_BASE + '/available_dates_csi300.json',
+    indexUrl: CSV_BASE + '/available_dates_v2_csi300.json',
     forwardUrl: CSV_BASE + '/csi300_forward_performance.json',
     suffix: '_csi300',
   },
@@ -25,7 +25,7 @@ const POOLS = {
     horizonDays: 20,
     topk: 20,
     nd: 2,
-    indexUrl: CSV_BASE + '/available_dates_csi500.json',
+    indexUrl: CSV_BASE + '/available_dates_v2_csi500.json',
     forwardUrl: CSV_BASE + '/csi500_forward_performance.json',
     suffix: '_csi500',
   },
@@ -229,16 +229,32 @@ function makeSparkline(values, w = 128, h = 34) {
 
 async function loadAvailableDates(pool = currentPool) {
   // Pages publishes actual dates; never probe nonexistent calendar weekdays.
-  const manifest = parseJSONLoose(await fetchText(pool.indexUrl, true));
-  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.dates) ||
-      !manifest.dates.length || manifest.dates.length > 25 ||
+  return parseDateIndex(parseJSONLoose(await fetchText(pool.indexUrl, true)));
+}
+
+function parseDateIndex(manifest) {
+  if (!manifest || ![1, 2].includes(manifest.version) || !Array.isArray(manifest.dates) ||
+      !manifest.dates.length || manifest.dates.length > (manifest.version === 1 ? 25 : 367) ||
       !manifest.names || typeof manifest.names !== 'object' || Array.isArray(manifest.names) ||
       manifest.dates.some((day, i) =>
         !Number.isFinite(dateKeyToUTC(day)) ||
         (i > 0 && manifest.dates[i - 1] <= day))) {
     return null;
   }
-  return { dates: manifest.dates.map(date => ({ date })), nameMap: sanitizeNameMap(manifest.names) };
+  const legacy = manifest.version === 1;
+  const dates = legacy ? manifest.dates.slice(0, 24) : manifest.dates;
+  const comparisonDate = legacy ? (manifest.dates[24] ?? null) : manifest.comparison_date;
+  const backfill = legacy ? [] : manifest.backfill_dates;
+  if ((comparisonDate !== null && (!Number.isFinite(dateKeyToUTC(comparisonDate)) || comparisonDate >= dates.at(-1))) ||
+      !Array.isArray(backfill) || backfill.some(day => !dates.includes(day))) {
+    return null;
+  }
+  const backfillDates = new Set(backfill);
+  return {
+    dates: dates.map(date => ({ date, backfill: backfillDates.has(date) })),
+    comparisonDate,
+    nameMap: sanitizeNameMap(manifest.names),
+  };
 }
 
 async function loadDateContext(date, fresh = false, pool = currentPool) {
@@ -903,14 +919,33 @@ function mobileCards(rows) {
   `).join('');
 }
 
-function renderHistoryButtons(dates) {
-  return dates.slice(0, 24).map((d, i) =>
-    `<button class="date-btn${i === 0 ? ' current' : ''}" aria-pressed="${i === 0}" data-date="${d.date}">${formatDate(d.date)}</button>`
-  ).join('');
+function renderHistoryMonths(dates) {
+  const months = new Set(dates.map(entry => entry.date.slice(0, 7)));
+  return [...months].map(month => {
+    const [year, number] = month.split('-');
+    return `<option value="${month}">${year} 年 ${Number(number)} 月</option>`;
+  }).join('');
+}
+
+function renderHistoryLog(dates, month, selectedDate) {
+  return dates.filter(entry => entry.date.slice(0, 7) === month).map(({ date, backfill }) => `
+    <li>
+      <button type="button" class="history-entry" data-date="${date}" aria-pressed="${date === selectedDate}">
+        <span class="history-entry-date">
+          <time datetime="${date}">${formatDate(date)}</time>
+          ${backfill ? '<span class="history-backfill">回补</span>' : ''}
+        </span>
+        <span class="history-action">
+          <span class="history-unselected">选择</span>
+          <span class="history-selected">已选</span>
+        </span>
+      </button>
+    </li>
+  `).join('');
 }
 
 function pageShell(dates) {
-  const history = renderHistoryButtons(dates);
+  const latestDate = dates[0].date;
   const poolTabs = POOL_ORDER.map(key => {
     const p = POOLS[key];
     const active = p.key === currentPool.key;
@@ -1000,14 +1035,20 @@ function pageShell(dates) {
       </section>
 
       <section class="panel" id="history">
-        <div class="panel-head">
+        <div class="panel-head history-head">
           <div>
-            <h2>历史榜单</h2>
+            <h2>榜单日志</h2>
+            <p class="history-range">最近 12 个月</p>
+          </div>
+          <div class="history-controls">
+            <label class="history-month" for="history-month">
+              <span>月份</span>
+              <select id="history-month">${renderHistoryMonths(dates)}</select>
+            </label>
+            <a class="history-jump" href="#ranking">查看所选榜单 ↑</a>
           </div>
         </div>
-        <div class="history-wrap">
-          <div id="history-buttons" class="history-buttons">${history}</div>
-        </div>
+        <ul id="history-log" class="history-log">${renderHistoryLog(dates, latestDate.slice(0, 7), latestDate)}</ul>
       </section>
 
       <section class="panel performance-panel" id="performance">
@@ -1071,8 +1112,30 @@ async function main() {
   }
 
   let dates = index.dates;
+  let comparisonDate = index.comparisonDate;
+  let selectedDate = dates[0].date;
   let nameMap = index.nameMap;
   app.innerHTML = pageShell(dates);
+  const historyMonth = document.getElementById('history-month');
+  const historyLog = document.getElementById('history-log');
+
+  function showHistoryMonth() {
+    historyLog.innerHTML = renderHistoryLog(dates, historyMonth.value, selectedDate);
+  }
+
+  function updateHistory() {
+    historyMonth.innerHTML = renderHistoryMonths(dates);
+    historyMonth.disabled = !dates.length;
+    showHistoryMonth();
+  }
+
+  historyMonth.addEventListener('change', showHistoryMonth);
+  historyLog.addEventListener('click', event => {
+    const entry = event.target.closest('button[data-date]');
+    const dateInfo = dates.find(item => item.date === entry?.dataset.date);
+    if (!dateInfo) return;
+    renderDate(dateInfo);
+  });
 
   const indexCache = new Map([[currentPool.key, Promise.resolve(index)]]);
   const forwardCache = new Map([[currentPool.key, forwardPromise]]);
@@ -1114,14 +1177,26 @@ async function main() {
   async function renderDate(dateInfo) {
     const pool = currentPool;
     const request = ++latestDateRequest;
+    selectedDate = dateInfo.date;
+    document.querySelectorAll('.history-entry').forEach(entry => {
+      entry.setAttribute('aria-pressed', String(entry.dataset.date === selectedDate));
+    });
     loadForwardFor(pool, dateInfo.date, request);
+    const ranking = document.getElementById('ranking');
+    ranking.dataset.loading = '';
     const container = document.querySelector('.signal-table');
     if (container) container.setAttribute('aria-busy', 'true');
-    document.getElementById('artifact-status').textContent = '加载中…';
+    const dateLabel = formatDate(dateInfo.date);
+    document.getElementById('artifact-status').textContent = `正在加载 ${dateLabel} 榜单…`;
+    document.getElementById('stat-date').textContent = dateLabel;
+    for (const id of ['stat-data-date', 'stat-fit-date', 'stat-lineage', 'stat-pit']) {
+      document.getElementById(id).textContent = '—';
+    }
+    document.getElementById('mvp-health').textContent = '核验中…';
     const idx = dates.findIndex(d => d.date === dateInfo.date);
-    const prevDateInfo = idx >= 0 && idx + 1 < dates.length ? dates[idx + 1] : null;
-    const previousPromise = prevDateInfo
-      ? loadDateRows(prevDateInfo.date, pool).then(previous => previous.length ? previous : null)
+    const previousDate = idx >= 0 ? (dates[idx + 1]?.date ?? comparisonDate) : null;
+    const previousPromise = previousDate
+      ? loadDateRows(previousDate, pool).then(previous => previous.length ? previous : null)
       : Promise.resolve(null);
     const ctxPromise = loadContext(dateInfo.date, pool);
     const rows = await loadDateRows(dateInfo.date, pool);
@@ -1132,12 +1207,9 @@ async function main() {
       document.getElementById('mobile-cards').innerHTML = '';
       renderRebalance(buildRebalance([], nameMap, null, null, dateInfo.date), null);
       document.getElementById('artifact-status').textContent = '该日信号文件无法读取';
-      document.getElementById('stat-date').textContent = formatDate(dateInfo.date);
-      document.getElementById('stat-data-date').textContent = '—';
-      document.getElementById('stat-fit-date').textContent = '—';
       document.getElementById('stat-lineage').textContent = '未核验';
-      document.getElementById('stat-pit').textContent = '—';
       document.getElementById('mvp-health').textContent = '信号文件缺失，无法核验。';
+      delete ranking.dataset.loading;
       if (container) container.setAttribute('aria-busy', 'false');
       return;
     }
@@ -1146,12 +1218,11 @@ async function main() {
       if (request !== latestDateRequest) return;
       const built = buildRows(rows, nameMap, previous, ctx ? ctx.chart : undefined);
       const rebalance = buildRebalance(rows, nameMap, previous, ctx ? ctx.paper : null, dateInfo.date);
-      renderRebalance(rebalance, prevDateInfo ? prevDateInfo.date : null);
+      renderRebalance(rebalance, previousDate ?? null);
       const titleEl = document.getElementById('ranking-title');
       if (titleEl && rows.length) titleEl.textContent = 'Top ' + rows.length;
       document.getElementById('signal-rows').innerHTML = tableRows(built);
       document.getElementById('mobile-cards').innerHTML = mobileCards(built);
-      document.getElementById('stat-date').textContent = formatDate(dateInfo.date);
       const paper = ctx?.paper;
       document.getElementById('stat-data-date').textContent = formatDate(paper?.signal_data_date || null);
       document.getElementById('stat-fit-date').textContent = formatDate(paper?.model_fit_asof || null);
@@ -1183,29 +1254,16 @@ async function main() {
               ? '缺少校验文件，仅只读展示。'
               : '校验未通过：' + escapeHtml(contract.errors.join('；'));
       }
-      document.querySelectorAll('.date-btn').forEach(btn => {
-        const active = btn.dataset.date === dateInfo.date;
-        btn.classList.toggle('current', active);
-        btn.setAttribute('aria-pressed', String(active));
-      });
     }
 
     // Show real Top20 as soon as its small CSV arrives; metadata is pending.
     // The interim "无对照" tag is never misrepresented as a new position.
     paint(null, null);
+    delete ranking.dataset.loading;
     const [previous, ctx] = await Promise.all([previousPromise, ctxPromise]);
     if (request !== latestDateRequest) return;
     paint(previous, ctx);
     if (container) container.setAttribute('aria-busy', 'false');
-  }
-
-  function bindDateButtons() {
-    document.querySelectorAll('.date-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const d = dates.find(item => item.date === btn.dataset.date);
-        if (d) await renderDate(d);
-      });
-    });
   }
 
   async function switchPool(poolKey) {
@@ -1214,11 +1272,14 @@ async function main() {
     const poolRequest = ++latestDateRequest;
     currentPool = nextPool;
     dates = [];
+    comparisonDate = null;
     nameMap = {};
-    const oldHistory = document.getElementById('history-buttons');
-    if (oldHistory) oldHistory.innerHTML = '';
+    updateHistory();
     document.getElementById('signal-rows').innerHTML = '';
     document.getElementById('mobile-cards').innerHTML = '';
+    delete document.getElementById('ranking').dataset.loading;
+    const container = document.querySelector('.signal-table');
+    if (container) container.setAttribute('aria-busy', 'false');
     document.getElementById('artifact-status').textContent = '加载中…';
     for (const id of ['stat-date', 'stat-data-date', 'stat-fit-date', 'stat-lineage', 'stat-pit']) {
       document.getElementById(id).textContent = '—';
@@ -1267,12 +1328,10 @@ async function main() {
       return;
     }
     dates = poolIndex.dates;
+    comparisonDate = poolIndex.comparisonDate;
+    selectedDate = dates[0].date;
     nameMap = poolIndex.nameMap;
-    const historyWrap = document.getElementById('history-buttons');
-    if (historyWrap) {
-      historyWrap.innerHTML = renderHistoryButtons(dates);
-      bindDateButtons();
-    }
+    updateHistory();
     renderDate(dates[0]);
   }
 
@@ -1280,7 +1339,6 @@ async function main() {
     btn.addEventListener('click', () => switchPool(btn.dataset.pool));
   });
 
-  bindDateButtons();
   renderDate(dates[0]);
 }
 
