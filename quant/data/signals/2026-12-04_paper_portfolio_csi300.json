@@ -1,0 +1,510 @@
+{
+  "state_version": 2,
+  "trading_calendar": {
+    "source": "akshare.tool_trade_date_hist_sina",
+    "through": "2026-12-04",
+    "dates": [
+      "2026-10-12",
+      "2026-10-13",
+      "2026-10-14",
+      "2026-10-15",
+      "2026-10-16",
+      "2026-10-19",
+      "2026-10-20",
+      "2026-10-21",
+      "2026-10-22",
+      "2026-10-23",
+      "2026-10-26",
+      "2026-10-27",
+      "2026-10-28",
+      "2026-10-29",
+      "2026-10-30",
+      "2026-11-02",
+      "2026-11-03",
+      "2026-11-04",
+      "2026-11-05",
+      "2026-11-06",
+      "2026-11-09",
+      "2026-11-10",
+      "2026-11-11",
+      "2026-11-12",
+      "2026-11-13",
+      "2026-11-16",
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04"
+    ]
+  },
+  "market": "csi300",
+  "paper_lineage": "59b93929_top10_drop1_10d_canonical_1m",
+  "production_lineage": {
+    "candidate_id": "59b93929bff1e736228d31403a167781aff433d27da1870bcf9fe34e04b6bbb9",
+    "stage_a_rank": 1,
+    "topk": 10,
+    "nd": 1,
+    "label_horizon": 10,
+    "model_params": {
+      "learning_rate": 0.1,
+      "colsample_bytree": 0.8,
+      "lambda_l1": 10.0,
+      "lambda_l2": 400.0,
+      "max_depth": 6,
+      "num_leaves": 31,
+      "min_data_in_leaf": 100
+    },
+    "model_config_sha256": "b97bc44d1c02acb4d85c344d2d570e00ef9ff365228c8a9550fa45393859ae67",
+    "profile": "59b93929_top10_drop1_10d",
+    "contract_version": "cn_equity_strategy_contract_v1",
+    "lightgbm_num_threads": 20,
+    "market": "csi300",
+    "release_id": "csi300_59b93929_top10_drop1_10d_risk_accepted_override_v1",
+    "release_status": "RISK_ACCEPTED_OVERRIDE",
+    "release_manifest_path": "quant/data/strategy_releases/csi300.json",
+    "release_manifest_sha256": "8a76e344133307befe6a250db442e54f4fc8ad8f812f5be5f610695ac8fbccce",
+    "strategy_contract_sha256": "f7d507c110e5508bbbf7ca63d23349c7bd05bc5275d1ad204787f1b256dc2db2"
+  },
+  "execution_st_policy": "ST_VERIFIED_PREOPEN",
+  "signal_data_date": "2026-12-03",
+  "usage_date": "2026-12-04",
+  "execution_report": {
+    "date": "2026-12-03",
+    "signal_date": "2026-12-02",
+    "planned_sell": [
+      "SZ000657"
+    ],
+    "planned_buy": [
+      "SH600547"
+    ],
+    "executed_sell": [
+      {
+        "instrument": "SZ000657",
+        "shares": 6407.031506995938,
+        "price": 10.861191749572754,
+        "cost": 104.38199661455545
+      }
+    ],
+    "blocked_sell": [],
+    "executed_buy": [
+      {
+        "instrument": "SH600547",
+        "shares": 1370.2657239173154,
+        "price": 51.258670806884766,
+        "cost": 35.11899983011766,
+        "factor": 2.116377830505371,
+        "physical_shares": 2900
+      }
+    ],
+    "blocked_buy": [],
+    "cash": 5797.59,
+    "opening_cash": 6587.1,
+    "opening_positions": {
+      "SH688521": {
+        "shares": 73999.99820813541
+      },
+      "SZ300476": {
+        "shares": 5017.204843338574
+      },
+      "SZ002837": {
+        "shares": 2675.8648613933565
+      },
+      "SH688008": {
+        "shares": 41598.61937529428
+      },
+      "SZ300408": {
+        "shares": 7595.466806973721
+      },
+      "SZ000657": {
+        "shares": 6407.031506995938
+      },
+      "SH600160": {
+        "shares": 4006.5873686060686
+      },
+      "SH603986": {
+        "shares": 1184.2100535859267
+      },
+      "SZ002353": {
+        "shares": 8420.332559774924
+      },
+      "SZ000977": {
+        "shares": 5349.844142926935
+      }
+    },
+    "opening_marks": {
+      "SH600160": {
+        "shares": 4006.5873686060686,
+        "price": 23.018342971801758,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SH603986": {
+        "shares": 1184.2100535859267,
+        "price": 40.81370544433594,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SH688008": {
+        "shares": 41598.61937529428,
+        "price": 2.111865758895874,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SH688521": {
+        "shares": 73999.99820813541,
+        "price": 0.6885135173797607,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ000657": {
+        "shares": 6407.031506995938,
+        "price": 10.861191749572754,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ000977": {
+        "shares": 5349.844142926935,
+        "price": 11.181633949279785,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ002353": {
+        "shares": 8420.332559774924,
+        "price": 9.994973182678223,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ002837": {
+        "shares": 2675.8648613933565,
+        "price": 21.794822692871094,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ300408": {
+        "shares": 7595.466806973721,
+        "price": 8.4144926071167,
+        "reason": "EXCHANGE_OPEN"
+      },
+      "SZ300476": {
+        "shares": 5017.204843338574,
+        "price": 30.828121185302734,
+        "reason": "EXCHANGE_OPEN"
+      }
+    },
+    "halt_evidence": {},
+    "position_marks": {
+      "SH600160": {
+        "shares": 4006.5873686060686,
+        "price": 22.712596893310547,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SH600547": {
+        "shares": 1370.2657239173154,
+        "price": 51.91474914550781,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SH603986": {
+        "shares": 1184.2100535859267,
+        "price": 40.68872833251953,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SH688008": {
+        "shares": 41598.61937529428,
+        "price": 2.1222145557403564,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SH688521": {
+        "shares": 73999.99820813541,
+        "price": 0.68486487865448,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SZ000977": {
+        "shares": 5349.844142926935,
+        "price": 11.311731338500977,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SZ002353": {
+        "shares": 8420.332559774924,
+        "price": 10.023713111877441,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SZ002837": {
+        "shares": 2675.8648613933565,
+        "price": 22.080711364746094,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SZ300408": {
+        "shares": 7595.466806973721,
+        "price": 8.354456901550293,
+        "reason": "EXCHANGE_CLOSE"
+      },
+      "SZ300476": {
+        "shares": 5017.204843338574,
+        "price": 30.738231658935547,
+        "reason": "EXCHANGE_CLOSE"
+      }
+    },
+    "valuation_verified": true,
+    "execution_rule_version": "cn_equity_execution_v2_20261106",
+    "execution_evidence": {
+      "mode": "DAILY_OPEN_REFERENCE",
+      "liquidity_source": null,
+      "max_participation": null,
+      "slippage_bps": 0.0,
+      "slippage_model": "EXTRA_NOTIONAL_COST",
+      "broker_fills_certified": false
+    },
+    "portfolio_value_pre_trade_open": 776416.79,
+    "portfolio_value": 776277.29,
+    "portfolio_value_close": 776759.8,
+    "n_positions": 10,
+    "positions": [
+      "SH600160",
+      "SH600547",
+      "SH603986",
+      "SH688008",
+      "SH688521",
+      "SZ000977",
+      "SZ002353",
+      "SZ002837",
+      "SZ300408",
+      "SZ300476"
+    ],
+    "cost": 139.5,
+    "metadata": {
+      "market": "csi300",
+      "model_fit_asof": "2026-11-23",
+      "train_end": "2025-10-09",
+      "valid_end": "2026-11-06",
+      "topk": 10,
+      "nd": 1,
+      "paper_lineage": "59b93929_top10_drop1_10d_canonical_1m",
+      "production_lineage": {
+        "candidate_id": "59b93929bff1e736228d31403a167781aff433d27da1870bcf9fe34e04b6bbb9",
+        "stage_a_rank": 1,
+        "topk": 10,
+        "nd": 1,
+        "label_horizon": 10,
+        "model_params": {
+          "learning_rate": 0.1,
+          "colsample_bytree": 0.8,
+          "lambda_l1": 10.0,
+          "lambda_l2": 400.0,
+          "max_depth": 6,
+          "num_leaves": 31,
+          "min_data_in_leaf": 100
+        },
+        "model_config_sha256": "b97bc44d1c02acb4d85c344d2d570e00ef9ff365228c8a9550fa45393859ae67",
+        "profile": "59b93929_top10_drop1_10d",
+        "contract_version": "cn_equity_strategy_contract_v1",
+        "lightgbm_num_threads": 20,
+        "market": "csi300",
+        "release_id": "csi300_59b93929_top10_drop1_10d_risk_accepted_override_v1",
+        "release_status": "RISK_ACCEPTED_OVERRIDE",
+        "release_manifest_path": "quant/data/strategy_releases/csi300.json",
+        "release_manifest_sha256": "8a76e344133307befe6a250db442e54f4fc8ad8f812f5be5f610695ac8fbccce",
+        "strategy_contract_sha256": "f7d507c110e5508bbbf7ca63d23349c7bd05bc5275d1ad204787f1b256dc2db2"
+      },
+      "execution_st_policy": "ST_VERIFIED_PREOPEN",
+      "reference_plan_created_at_cst": "2026-12-02T18:15:28.276861+08:00",
+      "execution_st_snapshot": {
+        "date": "2026-12-03",
+        "signal_data_date": "2026-12-02",
+        "status": "SOURCE_SNAPSHOT_AVAILABLE",
+        "source": "akshare.stock_zh_a_spot_tx",
+        "fetched_at_cst": "2026-12-02T18:15:28.276817+08:00",
+        "source_row_count": 196,
+        "st_symbols": []
+      }
+    }
+  },
+  "pending_orders": {
+    "signal_date": "2026-12-03",
+    "execution_date": "2026-12-04",
+    "sell": [
+      "SH600160"
+    ],
+    "buy": [
+      "SZ300750"
+    ]
+  },
+  "cash": 5797.59,
+  "n_positions": 10,
+  "positions": {
+    "SH688521": {
+      "shares": 73999.99820813541,
+      "entry_price": 0.6795270442962646,
+      "last_price": 0.68486487865448,
+      "entry_date": "2026-11-02",
+      "cost_basis": 50285.00006030314,
+      "holding_days": 23,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 0.68486487865448,
+        "factor": 0.006756756920367479
+      },
+      "physical_shares": 500.0
+    },
+    "SZ300476": {
+      "shares": 5017.204843338574,
+      "entry_price": 30.255889892578125,
+      "last_price": 30.738231658935547,
+      "entry_date": "2026-11-10",
+      "cost_basis": 151875.89730721587,
+      "holding_days": 17,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 30.738231658935547,
+        "factor": 0.21924558281898499
+      },
+      "physical_shares": 1100.0
+    },
+    "SZ002837": {
+      "shares": 2675.8648613933565,
+      "entry_price": 19.143342971801758,
+      "last_price": 22.080711364746094,
+      "entry_date": "2026-11-17",
+      "cost_basis": 51250.61128723972,
+      "holding_days": 12,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 22.080711364746094,
+        "factor": 0.5605664253234863
+      },
+      "physical_shares": 1500.0
+    },
+    "SH688008": {
+      "shares": 41598.61937529428,
+      "entry_price": 1.8490036725997925,
+      "last_price": 2.1222145557403564,
+      "entry_date": "2026-11-18",
+      "cost_basis": 76954.458,
+      "holding_days": 11,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 2.1222145557403564,
+        "factor": 0.013798534870147705
+      },
+      "physical_shares": 574.0
+    },
+    "SZ300408": {
+      "shares": 7595.466806973721,
+      "entry_price": 6.918863773345947,
+      "last_price": 8.354456901550293,
+      "entry_date": "2026-11-19",
+      "cost_basis": 52578.2761324883,
+      "holding_days": 10,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 8.354456901550293,
+        "factor": 0.10532598197460175
+      },
+      "physical_shares": 800.0
+    },
+    "SH600160": {
+      "shares": 4006.5873686060686,
+      "entry_price": 20.284095764160156,
+      "last_price": 22.712596893310547,
+      "entry_date": "2026-11-27",
+      "cost_basis": 81310.63687321608,
+      "holding_days": 4,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 22.712596893310547,
+        "factor": 0.8735613822937012
+      },
+      "physical_shares": 3500.0
+    },
+    "SH603986": {
+      "shares": 1184.2100535859267,
+      "entry_price": 37.83112716674805,
+      "last_price": 40.68872833251953,
+      "entry_date": "2026-11-30",
+      "cost_basis": 44822.401129915386,
+      "holding_days": 3,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 40.68872833251953,
+        "factor": 0.16888895630836487
+      },
+      "physical_shares": 200.0
+    },
+    "SZ002353": {
+      "shares": 8420.332559774924,
+      "entry_price": 9.928348541259766,
+      "last_price": 10.023713111877441,
+      "entry_date": "2026-12-01",
+      "cost_basis": 83641.79648500687,
+      "holding_days": 2,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 10.023713111877441,
+        "factor": 0.13063617050647736
+      },
+      "physical_shares": 1100.0
+    },
+    "SZ000977": {
+      "shares": 5349.844142926935,
+      "entry_price": 10.990974426269531,
+      "last_price": 11.311731338500977,
+      "entry_date": "2026-12-02",
+      "cost_basis": 58829.4001595175,
+      "holding_days": 1,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 11.311731338500977,
+        "factor": 0.22430559992790222
+      },
+      "physical_shares": 1200.0
+    },
+    "SH600547": {
+      "shares": 1370.2657239173154,
+      "entry_price": 51.258670806884766,
+      "last_price": 51.91474914550781,
+      "entry_date": "2026-12-03",
+      "cost_basis": 70273.11866006543,
+      "holding_days": 0,
+      "coordinate_anchor": {
+        "date": "2026-12-03",
+        "close": 51.91474914550781,
+        "factor": 2.116377830505371
+      },
+      "physical_shares": 2900.0
+    }
+  },
+  "portfolio_risk": {
+    "cash_ratio": 0.007463816929799306,
+    "largest_position_weight": 0.19854272251718233,
+    "invested_weight": 0.9925361830702006,
+    "effective_names": 8.726450970261636,
+    "weights": {
+      "SH600160": 0.11715333906524336,
+      "SH600547": 0.09158172401953585,
+      "SH603986": 0.0620320482228217,
+      "SH688008": 0.11365314724790421,
+      "SH688521": 0.06524539505827849,
+      "SZ000977": 0.07790825415281946,
+      "SZ002353": 0.10866035839832226,
+      "SZ002837": 0.0760659857984966,
+      "SZ300408": 0.08169320858959647,
+      "SZ300476": 0.19854272251718233
+    },
+    "model_age_sessions": 8,
+    "settlement_age_sessions": 0,
+    "blocked_buys": 0,
+    "blocked_sells": 0,
+    "industry_exposure_status": "REQUIRES_DATED_CLASSIFICATION"
+  },
+  "model_fit_asof": "2026-11-23",
+  "training_contract": {
+    "fit_asof": "2026-11-23",
+    "horizon": 10,
+    "train_start": "2016-01-01",
+    "train_end": "2025-10-09",
+    "valid_start": "2025-10-24",
+    "valid_end": "2026-11-06"
+  },
+  "provider_calendar_end": "2026-12-03",
+  "note": "Orders are planned before the execution-day open and settled on a later data refresh using the recorded open. If provider data is stale, the prior pending order remains frozen and no new paper order is invented."
+}
