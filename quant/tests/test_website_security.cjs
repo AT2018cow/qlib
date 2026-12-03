@@ -14,7 +14,7 @@ const helperEnd = source.indexOf('function calendarAlignChartValues(', helperSta
 assert.ok(helperStart >= 0 && helperEnd > helperStart, 'sanitizer helpers found');
 
 const rowsStart = source.indexOf('function tableRows(');
-const rowsEnd = source.indexOf('function renderHistoryMonths(', rowsStart);
+const rowsEnd = source.indexOf('function renderCalendarMonths(', rowsStart);
 assert.ok(rowsStart >= 0 && rowsEnd > rowsStart, 'table renderers found');
 
 const { escapeHtml, sanitizeNameMap, parseCSV, tableRows, mobileCards } = vm.runInNewContext(

@@ -166,19 +166,18 @@ test('forward return follows the selected historical ranking date', () => {
   assert.match(nodes.get('forward-latest').textContent, /最新估值 2026\.10\.14/);
 });
 
-test('date selection is latest-request-wins and the daily ranking leads the archive', () => {
+test('date selection is latest-request-wins and the calendar precedes the ranking', () => {
   assert.match(source, /if \(request !== latestDateRequest\) return;/);
-  assert.match(source, /entry\.setAttribute\('aria-pressed', String\(entry\.dataset\.date === selectedDate\)\)/);
-  assert.ok(source.indexOf('id="ranking"') < source.indexOf('id="history"'));
-  assert.ok(source.indexOf('id="history"') < source.indexOf('id="performance"'));
-  assert.ok(source.indexOf('id="signal-rows"') < source.indexOf('id="history"'));
+  assert.match(source, /aria-pressed="\$\{date === selectedDate\}"/);
+  assert.ok(source.indexOf('id="ranking-calendar"') < source.indexOf('id="ranking"'));
+  assert.ok(source.indexOf('id="ranking"') < source.indexOf('id="performance"'));
   assert.doesNotMatch(source, /id="ranking-date"/);
   assert.doesNotMatch(source, /id="ranking-return"/);
   assert.doesNotMatch(source, /getElementById\('ranking'\).scrollIntoView/);
   const css = fs.readFileSync(path.join(root, 'website', 'styles.css'), 'utf8');
   assert.match(css, /@media \(min-width: 701px\) and \(max-width: 860px\)/);
   assert.match(css, /\.performance-axis\s*\{/);
-  assert.match(css, /\.history-log\s*\{/);
+  assert.match(css, /\.calendar-table\s*\{/);
   assert.match(css, /\.performance-line\s*\{\s*fill:\s*none;/);
   assert.doesNotMatch(css, /\.performance-line\.(gain|loss),\s*\.performance-dot\./);
 });
@@ -215,7 +214,7 @@ test('Pages index replaces weekday probing and first-render barrier', () => {
   assert.doesNotMatch(source, /for \(let i = 0; i < 45; i\+\+\)/);
   assert.match(source, /const forwardPromise = loadForwardPerformance\(\);/);
   assert.match(source, /const index = await loadAvailableDates\(\);/);
-  assert.match(source, /app\.innerHTML = pageShell\(dates\);/);
+  assert.match(source, /app\.innerHTML = pageShell\(\);/);
   assert.match(source, /loadForwardFor\(pool, dateInfo\.date, request\)/);
   assert.doesNotMatch(source, /forwardPromise\.then\(renderForwardPerformance\)/);
   assert.match(source, /const csvCache = new Map\(\);/);
@@ -378,8 +377,8 @@ test('rebalance separates Drop1 sells from ranked-out holdings', () => {
   // Rendered inside the ranking panel after the ranking list.
   const rankingStart = source.indexOf('id="ranking"');
   const rebalanceStart = source.indexOf('id="rebalance"');
-  const historyStart = source.indexOf('id="history"');
-  assert.ok(rankingStart >= 0 && rebalanceStart > rankingStart && historyStart > rebalanceStart);
+  const performanceStart = source.indexOf('id="performance"');
+  assert.ok(rankingStart >= 0 && rebalanceStart > rankingStart && performanceStart > rebalanceStart);
   assert.match(source, /renderRebalance\(rebalance, previousDate \?\? null\)/);
   assert.match(source, /最多调出 \$\{model\.nd \|\| 1\} 只/);
   const css = fs.readFileSync(path.join(root, 'website', 'styles.css'), 'utf8');

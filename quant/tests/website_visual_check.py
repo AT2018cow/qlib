@@ -64,7 +64,7 @@ def make_fixture(root: Path):
     # The older ranking contains two codes absent from the latest one: one is
     # the actual Drop1 sell, the other stays held outside the current Top 10.
     previous_codes = codes[:-2] + ["SH609998", "SH609999"]
-    for offset, selected in enumerate((days[-1], days[-2], days[-3])):
+    for offset, selected in ((0, days[-1]), (1, days[-2]), (3, days[-4])):
         key = selected.isoformat()
         selected_codes = previous_codes if offset else codes
         for mkt, sfx, pit_cnt in (("csi1000", "", 1000), ("csi500", "_csi500", 500), ("csi300", "_csi300", 300)):
@@ -181,7 +181,7 @@ def inspect_viewport(browser, base_url, width: int):
         const loadOldest = new Promise(resolve => { window.releaseOldestRanking = resolve; });
         const loadForward = new Promise(resolve => { window.releaseForward = resolve; });
         window.fetch = (url, opts) => {
-          if (String(url).endsWith('2026-12-01_top20_lgb158_csi300.csv')) {
+          if (String(url).endsWith('2026-11-30_top20_lgb158_csi300.csv')) {
             return loadOldest.then(() => nativeFetch(url, opts));
           }
           if (String(url).endsWith('csi300_forward_performance.json')) {
@@ -209,26 +209,28 @@ def inspect_viewport(browser, base_url, width: int):
       cards: getComputedStyle(document.querySelector('.mobile-cards')).display,
       background: getComputedStyle(document.body).backgroundColor,
       chartWidth: document.querySelector('.stock-card .sparkline-svg')?.getBoundingClientRect().width,
-      historyOverflow: document.querySelector('#history-log').scrollWidth - document.querySelector('#history-log').clientWidth,
     })"""
     )
     assert actual["overflow"] <= 1, f"{width}px horizontal overflow: {actual}"
     assert actual["background"] == "rgb(12, 18, 27)", actual
-    assert actual["historyOverflow"] <= 1, actual
     assert (actual["table"] == "none") == (width <= 860), actual
     assert (actual["cards"] == "grid") == (width <= 860), actual
     assert not errors, errors
     assert page.locator("#stat-lineage").inner_text() == "定型优选策略"
     # These must be actual visible labels, not title-only tooltips on touchscreens.
     ranking = page.locator("#ranking")
-    history = page.locator("#history")
+    calendar_toggle = page.locator("#calendar-toggle")
+    calendar = page.locator("#ranking-calendar")
     performance = page.locator("#performance")
     ranking_box = ranking.bounding_box()
-    history_box = history.bounding_box()
+    toggle_box = calendar_toggle.bounding_box()
     performance_box = performance.bounding_box()
-    assert ranking_box and history_box and performance_box
-    assert ranking_box["y"] + ranking_box["height"] <= history_box["y"] + 1
-    assert history_box["y"] + history_box["height"] <= performance_box["y"] + 1
+    assert ranking_box and toggle_box and performance_box
+    assert toggle_box["y"] + toggle_box["height"] <= ranking_box["y"] + 1
+    assert ranking_box["y"] + ranking_box["height"] <= performance_box["y"] + 1
+    expect(calendar_toggle).to_contain_text("2026.12.03")
+    expect(calendar_toggle).to_contain_text("最新")
+    expect(calendar).to_be_hidden()
     # The status is a ranking comparison, never a paper-account holding.
     assert page.locator("#signal-rows tr").first.locator(".tag").inner_text() == "持平"
     assert page.locator("#mobile-cards .stock-card").first.locator(".tag").inner_text() == "持平"
@@ -265,25 +267,41 @@ def inspect_viewport(browser, base_url, width: int):
         assert stock_rows.first.locator(".sparkline-svg").is_visible()
     OUT.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(OUT / f"dashboard-fixture-invalid-{width}.png"), full_page=True)
-    date_button = page.locator(".history-entry").last
-    date_button.scroll_into_view_if_needed()
-    ranking_top_before = page.evaluate("document.querySelector('#ranking').getBoundingClientRect().top")
+    calendar_toggle.press("Enter")
+    expect(calendar_toggle).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#calendar-month")).to_have_value("2026-12")
+    expect(page.locator('#calendar-days [data-date="2026-12-03"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#calendar-days button")).to_have_count(2)
+    expect(page.locator("#calendar-newer")).to_be_disabled()
+    panel_box = calendar.bounding_box()
+    assert panel_box and panel_box["x"] >= 0 and panel_box["x"] + panel_box["width"] <= width
+    assert panel_box["y"] >= toggle_box["y"] + toggle_box["height"]
+    if width in (1440, 390, 320):
+        calendar.screenshot(path=str(OUT / f"calendar-{width}.png"))
+    page.locator("#calendar-older").press("Escape")
+    expect(calendar).to_be_hidden()
+    expect(calendar_toggle).to_be_focused()
+    calendar_toggle.click()
+    page.locator("#calendar-older").click()
+    expect(page.locator("#calendar-month")).to_have_value("2026-11")
+    expect(page.locator("#calendar-older")).to_be_disabled()
+    expect(page.locator("#calendar-latest")).to_be_enabled()
+    assert len(signals_requests) == initial_requests
+    date_button = page.locator('#calendar-days [data-date="2026-11-30"]')
+    scroll_before = page.evaluate("window.scrollY")
     date_button.click()
-    expect(date_button).to_have_attribute("aria-pressed", "true")
+    expect(calendar).to_be_hidden()
+    expect(calendar_toggle).to_be_focused()
     expect(page.locator("#signal-rows tr").first).to_be_hidden()
     expect(page.locator("#mobile-cards .stock-card").first).to_be_hidden()
     expect(rebalance).to_be_hidden()
-    expect(page.locator("#artifact-status")).to_contain_text("2026.12.01")
+    expect(page.locator("#artifact-status")).to_contain_text("2026.11.30")
     page.evaluate("window.releaseOldestRanking()")
     page.wait_for_function("document.getElementById('stat-lineage')?.textContent === '历史 / 未核验'")
-    expect(page.locator("#stat-date")).to_have_text("2026.12.01")
+    expect(page.locator("#stat-date")).to_have_text("2026.11.30")
     assert page.locator("#signal-rows tr").first.locator(".tag").inner_text() == "无对照"
     assert page.locator("#rebalance").is_hidden(), "the oldest visible date has no comparison date"
-    # Selecting an archive date must not scroll the page back up to #ranking.
-    ranking_top_after = page.evaluate("document.querySelector('#ranking').getBoundingClientRect().top")
-    assert ranking_top_after < -20, (
-        "date switch jumped to #ranking: " f"before={ranking_top_before:.1f}, after={ranking_top_after:.1f}"
-    )
+    assert abs(page.evaluate("window.scrollY") - scroll_before) <= 1, "date switch moved the viewport"
     after_history = len(signals_requests)
     assert after_history == initial_requests + 4, signals_requests
     metadata_404s = [
@@ -292,7 +310,10 @@ def inspect_viewport(browser, base_url, width: int):
     assert len(metadata_404s) == 1, statuses
     if width in (390, 320):
         page.screenshot(path=str(OUT / f"dashboard-fixture-historical-{width}.png"), full_page=True)
-    page.locator(".history-entry").first.click()
+    calendar_toggle.click()
+    expect(page.locator("#calendar-month")).to_have_value("2026-11")
+    expect(date_button).to_have_attribute("aria-pressed", "true")
+    page.locator("#calendar-latest").click()
     page.wait_for_function("document.getElementById('stat-lineage')?.textContent === '定型优选策略'")
     assert len(signals_requests) == after_history, "previously loaded context should be cached"
     page.close()
@@ -412,7 +433,8 @@ def main():
                 page.screenshot(path=str(OUT / "dashboard-fixture-active-390.png"), full_page=True)
                 # Selecting the previous ranking date must show that date's
                 # settled return and truncate the curve, not keep the latest.
-                page.locator(".history-entry").nth(1).click()
+                page.locator("#calendar-toggle").click()
+                page.locator('#calendar-days [data-date="2026-12-02"]').click()
                 page.wait_for_function("document.getElementById('forward-return')?.textContent === '+2.00%'")
                 assert page.locator("#forward-latest").inner_text().startswith("估值日")
                 assert page.locator(".performance-svg").count() == 1

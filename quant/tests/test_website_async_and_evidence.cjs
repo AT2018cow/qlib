@@ -5,15 +5,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../website/app.js'), 'utf8');
 
-test('monthly history shows published dates and keeps its comparison date out of the log', () => {
+test('monthly calendar lays out weekdays and enables only published dates', () => {
   const parts = [
     ['function parseDateIndex(', 'async function loadDateContext('],
     ['function dateKeyToUTC(', 'function normalizeWebsiteSimulation('],
-    ['function renderHistoryMonths(', 'function pageShell('],
+    ['function renderCalendarMonths(', 'function pageShell('],
   ];
-  const { parseDateIndex, renderHistoryMonths, renderHistoryLog } = vm.runInNewContext(
+  const { parseDateIndex, renderCalendarMonths, renderCalendarDays } = vm.runInNewContext(
     parts.map(([start, end]) => source.slice(source.indexOf(start), source.indexOf(end))).join('\n') +
-    ';({ parseDateIndex, renderHistoryMonths, renderHistoryLog })',
+    ';({ parseDateIndex, renderCalendarMonths, renderCalendarDays })',
     { sanitizeNameMap: value => value, formatDate: value => value },
   );
   const manifest = {
@@ -22,10 +22,17 @@ test('monthly history shows published dates and keeps its comparison date out of
   };
   const index = parseDateIndex(manifest);
   assert.equal(index.comparisonDate, '2026-10-30');
-  assert.match(renderHistoryMonths(index.dates), /2026-12.*2026-11/);
-  const log = renderHistoryLog(index.dates, '2026-11', '2026-11-02');
-  assert.match(log, /2026-11-30[\s\S]*aria-pressed="true"[\s\S]*2026-11-02[\s\S]*回补/);
-  assert.doesNotMatch(log, /2026-12-03|2026-10-30/);
+  const months = renderCalendarMonths(index.dates);
+  assert.match(months, /2026-12.*2026-11/);
+  assert.doesNotMatch(months, /2026-10/);
+  const calendar = renderCalendarDays(index.dates, '2026-11', '2026-11-02');
+  assert.match(calendar, /^<tr>(<td><\/td>){6}<td><span class="calendar-unavailable">1<\/span><\/td><\/tr>/);
+  assert.match(calendar, /data-date="2026-11-02"\s+aria-label="2026-11-02" aria-pressed="true"/);
+  assert.match(calendar, /data-date="2026-11-30"\s+aria-label="2026-11-30" aria-pressed="false"/);
+  assert.equal((calendar.match(/data-date=/g) || []).length, 2);
+  assert.doesNotMatch(calendar, /2026-12-03|2026-10-30|回补|backfill/);
+  assert.match(renderCalendarDays([], '2024-02', null), /class="calendar-unavailable">29<\/span>/);
+  assert.doesNotMatch(renderCalendarDays([], '2026-02', null), /class="calendar-unavailable">29<\/span>/);
   assert.equal(parseDateIndex({ ...manifest, comparison_date: '2026-11-30' }), null);
   assert.equal(parseDateIndex({ ...manifest, dates: ['2026-02-30'] }), null);
 
@@ -82,13 +89,14 @@ test('old CSV cannot repaint while the next market index is pending or empty', a
       getElementById: element,
       querySelector: () => element('table'),
       querySelectorAll: selector => selector === '.pool-btn' ? [button] : [],
+      addEventListener() {},
     },
     POOLS: { a, b }, currentPool: a, CSV_BASE: '',
     loadForwardPerformance: () => Promise.resolve({ status: 'awaiting_first_valuation', points: [] }),
     loadAvailableDates: pool => pool?.key === 'b' ? nextIndex.promise :
       Promise.resolve({ dates: [{ date: '2026-11-03' }], nameMap: {} }),
     pageShell: () => '', savePool() {}, portfolioLabel: () => '',
-    renderHistoryMonths: () => '', renderHistoryLog: () => '',
+    renderCalendarMonths: () => '', renderCalendarDays: () => '',
     fetchText: () => csv.promise, parseCSV: () => [{ instrument: 'OLD', rank: 1, score: 1 }],
     loadDateContext: () => Promise.resolve({}), renderForwardPerformance() {},
     buildRebalance: () => [], renderRebalance() {}, buildRows: rows => rows,
@@ -99,6 +107,7 @@ test('old CSV cannot repaint while the next market index is pending or empty', a
   const main = source.slice(source.indexOf('async function main()'), source.lastIndexOf('main();'));
   await vm.runInNewContext(main + '\nmain();', context);
   const switching = button.handler();
+  assert.equal(element('calendar-toggle').disabled, true);
   csv.resolve('csv');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(element('signal-rows').innerHTML, '');

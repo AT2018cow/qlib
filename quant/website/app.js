@@ -249,9 +249,8 @@ function parseDateIndex(manifest) {
       !Array.isArray(backfill) || backfill.some(day => !dates.includes(day))) {
     return null;
   }
-  const backfillDates = new Set(backfill);
   return {
-    dates: dates.map(date => ({ date, backfill: backfillDates.has(date) })),
+    dates: dates.map(date => ({ date })),
     comparisonDate,
     nameMap: sanitizeNameMap(manifest.names),
   };
@@ -919,7 +918,7 @@ function mobileCards(rows) {
   `).join('');
 }
 
-function renderHistoryMonths(dates) {
+function renderCalendarMonths(dates) {
   const months = new Set(dates.map(entry => entry.date.slice(0, 7)));
   return [...months].map(month => {
     const [year, number] = month.split('-');
@@ -927,25 +926,35 @@ function renderHistoryMonths(dates) {
   }).join('');
 }
 
-function renderHistoryLog(dates, month, selectedDate) {
-  return dates.filter(entry => entry.date.slice(0, 7) === month).map(({ date, backfill }) => `
-    <li>
-      <button type="button" class="history-entry" data-date="${date}" aria-pressed="${date === selectedDate}">
-        <span class="history-entry-date">
-          <time datetime="${date}">${formatDate(date)}</time>
-          ${backfill ? '<span class="history-backfill">回补</span>' : ''}
-        </span>
-        <span class="history-action">
-          <span class="history-unselected">选择</span>
-          <span class="history-selected">已选</span>
-        </span>
-      </button>
-    </li>
-  `).join('');
+function renderCalendarDays(dates, month, selectedDate) {
+  if (!month) return '';
+  const first = new Date(dateKeyToUTC(`${month}-01`));
+  const last = new Date(first);
+  last.setUTCMonth(first.getUTCMonth() + 1, 0);
+  const leading = (first.getUTCDay() + 6) % 7;
+  const published = new Set(dates.map(entry => entry.date));
+  const weeks = Math.ceil((leading + last.getUTCDate()) / 7);
+  let html = '';
+  for (let week = 0; week < weeks; week++) {
+    html += '<tr>';
+    for (let weekday = 0; weekday < 7; weekday++) {
+      const day = week * 7 + weekday + 1 - leading;
+      if (day < 1 || day > last.getUTCDate()) {
+        html += '<td></td>';
+        continue;
+      }
+      const date = `${month}-${String(day).padStart(2, '0')}`;
+      html += published.has(date)
+        ? `<td><button type="button" class="calendar-day" data-date="${date}"
+             aria-label="${formatDate(date)}" aria-pressed="${date === selectedDate}">${day}</button></td>`
+        : `<td><span class="calendar-unavailable">${day}</span></td>`;
+    }
+    html += '</tr>';
+  }
+  return html;
 }
 
-function pageShell(dates) {
-  const latestDate = dates[0].date;
+function pageShell() {
   const poolTabs = POOL_ORDER.map(key => {
     const p = POOLS[key];
     const active = p.key === currentPool.key;
@@ -960,7 +969,6 @@ function pageShell(dates) {
           <span>Qlib Signal Lab</span>
         </a>
         <div class="topnav">
-          <a class="nav-link" href="#history">历史</a>
           <a class="nav-link" href="methodology.html">方法论</a>
         </div>
       </nav>
@@ -968,7 +976,31 @@ function pageShell(dates) {
       <section class="hero">
         <div class="hero-copy">
           <div class="eyebrow"><span class="status-dot"></span> A股主流宽基量化多因子选股</div>
-          <div class="pool-switcher" role="tablist" aria-label="选择指数股票池">${poolTabs}</div>
+          <div class="signal-controls">
+            <div class="pool-switcher" role="tablist" aria-label="选择指数股票池">${poolTabs}</div>
+            <div class="calendar-picker" id="calendar-picker">
+              <button type="button" id="calendar-toggle" class="calendar-toggle" aria-expanded="false" aria-controls="ranking-calendar">
+                <span class="calendar-label">榜单日期</span>
+                <strong id="stat-date">—</strong>
+                <span id="calendar-badge" class="calendar-badge" hidden>最新</span>
+                <span class="calendar-caret" aria-hidden="true"></span>
+              </button>
+              <section id="ranking-calendar" class="calendar-panel" aria-label="榜单日历" hidden>
+                <div class="calendar-month-nav">
+                  <button type="button" id="calendar-older" aria-label="较早月份"></button>
+                  <select id="calendar-month" aria-label="选择月份"></select>
+                  <button type="button" id="calendar-newer" aria-label="较新月份"></button>
+                </div>
+                <table class="calendar-table" aria-label="当月榜单日期">
+                  <thead><tr>${Array.from('一二三四五六日', day => `<th scope="col" abbr="星期${day}">${day}</th>`).join('')}</tr></thead>
+                  <tbody id="calendar-days"></tbody>
+                </table>
+                <div class="calendar-footer">
+                  <button type="button" id="calendar-latest">回到最新</button>
+                </div>
+              </section>
+            </div>
+          </div>
           <h1><span id="hero-pool-name">${currentPool.label}</span><span>每日选股信号</span></h1>
           <p class="hero-lede" id="hero-lede">LightGBM + Alpha158 量价模型，T 日收盘后生成指数成分股 Top ${currentPool.topk} 信号，T+1 开盘使用。</p>
         </div>
@@ -985,10 +1017,6 @@ function pageShell(dates) {
       </section>
 
       <section class="status-grid" aria-label="信号状态">
-        <div class="stat-card">
-          <div class="stat-label">适用交易日</div>
-          <div class="stat-value" id="stat-date">—</div>
-        </div>
         <div class="stat-card">
           <div class="stat-label">数据截止</div>
           <div class="stat-value" id="stat-data-date">—</div>
@@ -1032,23 +1060,6 @@ function pageShell(dates) {
           </div>
           <div id="rebalance-body"></div>
         </div>
-      </section>
-
-      <section class="panel" id="history">
-        <div class="panel-head history-head">
-          <div>
-            <h2>榜单日志</h2>
-            <p class="history-range">最近 12 个月</p>
-          </div>
-          <div class="history-controls">
-            <label class="history-month" for="history-month">
-              <span>月份</span>
-              <select id="history-month">${renderHistoryMonths(dates)}</select>
-            </label>
-            <a class="history-jump" href="#ranking">查看所选榜单 ↑</a>
-          </div>
-        </div>
-        <ul id="history-log" class="history-log">${renderHistoryLog(dates, latestDate.slice(0, 7), latestDate)}</ul>
       </section>
 
       <section class="panel performance-panel" id="performance">
@@ -1115,27 +1126,73 @@ async function main() {
   let comparisonDate = index.comparisonDate;
   let selectedDate = dates[0].date;
   let nameMap = index.nameMap;
-  app.innerHTML = pageShell(dates);
-  const historyMonth = document.getElementById('history-month');
-  const historyLog = document.getElementById('history-log');
+  app.innerHTML = pageShell();
+  const calendarPicker = document.getElementById('calendar-picker');
+  const calendarToggle = document.getElementById('calendar-toggle');
+  const calendarBadge = document.getElementById('calendar-badge');
+  const calendar = document.getElementById('ranking-calendar');
+  const calendarMonth = document.getElementById('calendar-month');
+  const calendarOlder = document.getElementById('calendar-older');
+  const calendarNewer = document.getElementById('calendar-newer');
+  const calendarDays = document.getElementById('calendar-days');
+  const calendarLatest = document.getElementById('calendar-latest');
 
-  function showHistoryMonth() {
-    historyLog.innerHTML = renderHistoryLog(dates, historyMonth.value, selectedDate);
+  function setCalendarOpen(open) {
+    calendar.hidden = !open;
+    calendarToggle.setAttribute('aria-expanded', String(open));
   }
 
-  function updateHistory() {
-    historyMonth.innerHTML = renderHistoryMonths(dates);
-    historyMonth.disabled = !dates.length;
-    showHistoryMonth();
+  function showCalendarMonth() {
+    calendarDays.innerHTML = renderCalendarDays(dates, calendarMonth.value, selectedDate);
+    calendarOlder.disabled = calendarMonth.selectedIndex === calendarMonth.length - 1;
+    calendarNewer.disabled = calendarMonth.selectedIndex === 0;
+    calendarLatest.disabled = selectedDate === dates[0]?.date && calendarMonth.selectedIndex === 0;
   }
 
-  historyMonth.addEventListener('change', showHistoryMonth);
-  historyLog.addEventListener('click', event => {
-    const entry = event.target.closest('button[data-date]');
-    const dateInfo = dates.find(item => item.date === entry?.dataset.date);
-    if (!dateInfo) return;
-    renderDate(dateInfo);
+  function updateCalendar() {
+    setCalendarOpen(false);
+    calendarToggle.disabled = !dates.length;
+    calendarMonth.innerHTML = renderCalendarMonths(dates);
+    calendarDays.innerHTML = '';
+  }
+
+  function pickCalendarDate(dateInfo) {
+    setCalendarOpen(false);
+    calendarToggle.focus({ preventScroll: true });
+    if (dateInfo.date !== selectedDate) renderDate(dateInfo);
+  }
+
+  calendarToggle.addEventListener('click', () => {
+    if (calendar.hidden) {
+      calendarMonth.value = selectedDate.slice(0, 7);
+      showCalendarMonth();
+    }
+    setCalendarOpen(calendar.hidden);
   });
+  calendarMonth.addEventListener('change', showCalendarMonth);
+  for (const [button, offset] of [[calendarOlder, 1], [calendarNewer, -1]]) {
+    button.addEventListener('click', () => {
+      calendarMonth.selectedIndex += offset;
+      showCalendarMonth();
+      if (button.disabled) calendarMonth.focus({ preventScroll: true });
+    });
+  }
+  calendarLatest.addEventListener('click', () => pickCalendarDate(dates[0]));
+  calendarDays.addEventListener('click', event => {
+    const button = event.target.closest('button[data-date]');
+    const dateInfo = dates.find(entry => entry.date === button?.dataset.date);
+    if (dateInfo) pickCalendarDate(dateInfo);
+  });
+  calendarPicker.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || calendar.hidden) return;
+    event.preventDefault();
+    setCalendarOpen(false);
+    calendarToggle.focus({ preventScroll: true });
+  });
+  document.addEventListener('click', event => {
+    if (!calendar.hidden && !calendarPicker.contains(event.target)) setCalendarOpen(false);
+  });
+  updateCalendar();
 
   const indexCache = new Map([[currentPool.key, Promise.resolve(index)]]);
   const forwardCache = new Map([[currentPool.key, forwardPromise]]);
@@ -1178,9 +1235,7 @@ async function main() {
     const pool = currentPool;
     const request = ++latestDateRequest;
     selectedDate = dateInfo.date;
-    document.querySelectorAll('.history-entry').forEach(entry => {
-      entry.setAttribute('aria-pressed', String(entry.dataset.date === selectedDate));
-    });
+    calendarBadge.hidden = selectedDate !== dates[0]?.date;
     loadForwardFor(pool, dateInfo.date, request);
     const ranking = document.getElementById('ranking');
     ranking.dataset.loading = '';
@@ -1274,7 +1329,8 @@ async function main() {
     dates = [];
     comparisonDate = null;
     nameMap = {};
-    updateHistory();
+    updateCalendar();
+    calendarBadge.hidden = true;
     document.getElementById('signal-rows').innerHTML = '';
     document.getElementById('mobile-cards').innerHTML = '';
     delete document.getElementById('ranking').dataset.loading;
@@ -1329,9 +1385,8 @@ async function main() {
     }
     dates = poolIndex.dates;
     comparisonDate = poolIndex.comparisonDate;
-    selectedDate = dates[0].date;
     nameMap = poolIndex.nameMap;
-    updateHistory();
+    updateCalendar();
     renderDate(dates[0]);
   }
 
