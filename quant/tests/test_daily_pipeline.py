@@ -189,8 +189,12 @@ def test_postclose_cycle_uses_the_self_hosted_provider(tmp_path, monkeypatch):
     assert marker["usage_date"] == usage_date
 
 
-def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(tmp_path, monkeypatch):
+def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(tmp_path, monkeypatch, capsys):
+    from subprocess import TimeoutExpired
+
     import modal_qlib_cn_a10g as production
+    import name_map_sync
+    from publication_journal import FilesystemStorage, PublicationJournal
 
     session, usage = _fixed_postclose(monkeypatch)
     monkeypatch.setattr(production, "PAGES_DIRECT_ENABLED", True)
@@ -198,17 +202,37 @@ def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(t
     monkeypatch.setattr(production, "vol", SimpleNamespace(reload=lambda: None, commit=lambda: None))
     monkeypatch.setattr(production, "public_volume", SimpleNamespace(reload=lambda: None))
     monkeypatch.setattr(production.public_store, "check_next", lambda *_: None)
-    monkeypatch.setattr(production, "_seal_pages_inputs", lambda *_: {"digest": "f" * 64})
-    _committed_journal(tmp_path, usage)
+    monkeypatch.setattr(production, "_cn_trading_calendar", lambda: {session, usage})
+    journal = PublicationJournal(FilesystemStorage(tmp_path))
+    metadata = {"publication": {"status": "PASS", "signal_data_date": session, "usage_date": usage}}
+    record = journal.prepare(usage, "test-holder", {f"{usage}_mvp_metadata.json": json.dumps(metadata)}, {})
+    journal.mark(record, "VOLUME_COMMITTED")
     stages = []
+    refreshes = []
+    cache = tmp_path / "public_name_map.csv"
+    cached_names = "code,name\n600000,浦发银行\n"
+    cache.write_text(cached_names, encoding="utf-8")
+
+    def hung_fetch():
+        refreshes.append(1)
+        raise TimeoutExpired("name-map", 75)
+
+    def seal(*args):
+        assert cache.read_text(encoding="utf-8") == cached_names
+        return {"digest": "f" * 64}
+
+    monkeypatch.setattr(name_map_sync, "fetch_code_name_map", hung_fetch)
+    monkeypatch.setattr(production, "_seal_pages_inputs", seal)
 
     def provider(*args, **kwargs):
         stages.append("provider")
         return _provider_receipt(session)
 
+    run_signals = production._run_daily_signal_cycle
+
     def signals(*args, **kwargs):
         stages.append("signals")
-        return {"status": "PUBLISHED"}
+        return run_signals(*args, **kwargs)
 
     def website(*args, **kwargs):
         stages.append("website")
@@ -241,6 +265,8 @@ def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(t
     monkeypatch.setattr(production, "_postclose_marker_valid", verify_data)
     result = production.daily_cron.local()
     assert stages == ["provider", "signals", "website", "upload", "upload"]
+    assert refreshes == [1]
+    assert "名称映射抓取超时（75 秒），沿用已有名称表" in capsys.readouterr().out
     marker = json.loads(path.read_text())
     assert marker == result["marker"]
     assert marker["status"] == "COMPLETED"

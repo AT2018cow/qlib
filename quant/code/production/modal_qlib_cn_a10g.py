@@ -5555,41 +5555,28 @@ def _verify_committed_record(record, journal, headers):
 def _update_code_name_map(headers):
     """Daily code->name mapping refresh (R07).
 
-    Runs on every completed publication path, including same-day reruns whose
-    main artifacts already exist.  Best-effort by design: a failing name source
-    warns and never blocks or modifies the frozen signal artifacts.
+    Refresh after committing the signal journal. If the upstream fetch fails
+    or times out, keep the cached mapping for the public snapshot.
     """
-    import time
-
-    import requests
+    from subprocess import TimeoutExpired
 
     try:
-        import akshare as ak
+        from name_map_sync import fetch_code_name_map, sync_code_name_map
 
-        from name_map_sync import sync_code_name_map
-
-        name_df = None
-        for attempt in (1, 2):
-            try:
-                name_df = ak.stock_info_a_code_name()
-                break
-            except Exception as e1:  # pylint: disable=W0703
-                if attempt == 1:
-                    print(f"[cron] 名称映射拉取失败（第 1 次），10 秒后重试: {e1}")
-                    time.sleep(10)
-                else:
-                    raise
-        name_csv = name_df.to_csv(index=False)
+        name_csv, count = fetch_code_name_map()
         if headers is None:
-            if name_df.empty or not {"code", "name"}.issubset(name_df.columns):
-                raise ValueError("invalid stock name map")
             path = VOL_ROOT / "public_name_map.csv"
-            if not path.is_file() or path.read_text() != name_csv:
+            if not path.is_file() or path.read_text(encoding="utf-8") != name_csv:
                 tmp = path.with_suffix(".tmp")
-                tmp.write_text(name_csv)
+                tmp.write_text(name_csv, encoding="utf-8")
                 tmp.replace(path)
                 vol.commit()
+                print(f"[cron] ✅ 名称映射已更新（{count} 只）", flush=True)
+            else:
+                print("[cron] 名称映射无变化，沿用已有名称表", flush=True)
             return
+
+        import requests
 
         def _get(url):
             response = requests.get(url, headers=headers, timeout=30)
@@ -5612,11 +5599,13 @@ def _update_code_name_map(headers):
             branch=SIGNAL_BRANCH,
         )
         if status == "updated":
-            print(f"[cron] ✅ 名称映射已更新（{len(name_df)} 只）")
+            print(f"[cron] ✅ 名称映射已更新（{count} 只）")
         else:
-            print("[cron] 名称映射无变化，跳过")
+            print("[cron] 名称映射无变化，沿用已有名称表")
+    except TimeoutExpired as exc:
+        print(f"[cron] ⚠️ 名称映射抓取超时（{exc.timeout:g} 秒），沿用已有名称表", flush=True)
     except Exception as e:  # pylint: disable=W0703
-        print(f"[cron] ⚠️ 名称映射更新失败（不影响发布）: {e}")
+        print(f"[cron] ⚠️ 名称映射更新失败，沿用已有名称表（{type(e).__name__}: {e}）", flush=True)
 
 
 @app.function(

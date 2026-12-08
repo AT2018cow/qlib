@@ -68,7 +68,7 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 生产侧只向 Modal 写每日榜单和收益，不再自动写 GitHub。GitHub 保留代码、冻结研究证据和网页合同测试。现有网站开发工作流只构建冻结夹具，不上传公网。Cloudflare 仍托管正式站，其现有项目、域名和历史日历不变。
 
 - `qlib-prod-data` 仍保存 Provider、信号 journal 和独立 paper state。`qlib-prod-website-simulation` 仍保存网站模拟的结果、账本和续算祖先。模型、执行和收益计算合同不变。
-- `qlib-prod-publication` 只保存网站可公开的数据。固定历史基线后，每个交易日一个不可变快照，包含三市场 12 个 signal sidecar 和 3 条 NAV 曲线，绑定 Provider、发布源码、前一交易日快照和实际字节。名称表更新失败不阻断，沿用已有映射。缺多市场文件、缺档或摘要偏离均停止发布。
+- `qlib-prod-publication` 只保存网站可公开的数据。固定历史基线后，每个交易日一个不可变快照，包含三市场 12 个 signal sidecar 和 3 条 NAV 曲线，绑定 Provider、发布源码、前一交易日快照和实际字节。名称表抓取的两次尝试及重试等待共用 75 秒预算，到期终止抓取并沿用最近一份有效名称表。只有校验通过的新表才替换缓存。缺多市场文件、缺档或摘要偏离均停止发布。
 - `publish_pages` 只读公开卷，用已随 App 部署的代码构建和上传，不克隆仓库，不挂载 Provider 或账户卷。网站保留最近一年及首日比较需要的前一交易日，旧数据留在归档。上传前后核对同一份不可变快照、三个市场的实际文件和 v1/v2 六个日期索引。协调器仅在公网验证通过后把 `DATA_READY` 改为 `COMPLETED`。仅上传失败时，23:15 复验并从冻结快照重传。
 - 上传函数单独引用 `pages-publish`，包含 `CLOUDFLARE_ACCOUNT_ID` 和仅授权 `Cloudflare Pages: Edit` 的 `CLOUDFLARE_API_TOKEN`。两个生产计算入口和巡检不需要 GitHub PAT。现有 Secret 保留至正式验收及回滚窗口结束。
 
