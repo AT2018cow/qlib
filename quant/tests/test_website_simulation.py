@@ -203,7 +203,7 @@ def test_cloud_worker_rejects_changed_source_before_accessing_volume(worker_name
         getattr(module, worker_name).local({"source_manifest": {}})
 
 
-@pytest.mark.parametrize("previous_date", [None, "", "2026-10-08", "2026-10-10", "not-a-date"])
+@pytest.mark.parametrize("previous_date", [None, "", "2026-10-08", "2026-10-10", "not-a-date", "volume-only"])
 def test_publication_recovers_lost_response_and_does_not_push_twice(tmp_path, monkeypatch, previous_date):
     import base64
     import importlib.util
@@ -262,6 +262,26 @@ def test_publication_recovers_lost_response_and_does_not_push_twice(tmp_path, mo
         }
         (result_dir / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
         results.append(result)
+    if previous_date == "volume-only":
+        from website_volume_receipt import public_nav, publish_nav
+
+        monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("must not read GitHub"))
+        monkeypatch.setattr("github_commit.push_files", lambda *a, **k: pytest.fail("must not write GitHub"))
+        commits = []
+        asset = {"digest": "sha256:" + "b" * 64}
+        options = {"simulation_root": tmp_path, "commit_fn": lambda: commits.append(True)}
+        receipt = publish_nav(results, {}, asset, **options)
+        assert publish_nav(list(reversed(results)), {}, asset, **options) == receipt
+        assert receipt["storage"] == "VOLUME" and "commit" not in receipt
+        assert len(commits) == 2 and len(list(tmp_path.rglob("publication.json"))) == 1
+        export = public_nav(tmp_path, receipt, asset["digest"])
+        assert set(export) == {"csi300", "csi500", "csi1000"}
+        assert all(json.loads(content)["market"] == market for market, content in export.items())
+        ledger = next(tmp_path.rglob("final_state.json"))
+        ledger.write_text("tampered ledger")
+        with pytest.raises(ValueError, match="immutable ledger hash mismatch"):
+            publish_nav(results, {}, asset, **options)
+        return
     published = {
         f"quant/data/signals/{market}_website_performance.json": json.dumps({"latest_date": previous_date})
         for market in CANONICAL_PROFILES_BY_MARKET

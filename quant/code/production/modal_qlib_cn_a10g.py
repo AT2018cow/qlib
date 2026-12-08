@@ -57,6 +57,8 @@ from qlib_runtime import (
     load_and_patch_cfg as _runtime_load_and_patch_cfg,
 )
 from daily_pipeline import MAIN_TIMEOUT_SECONDS, BACKUP_TIMEOUT_SECONDS, SIGNAL_WORKER_TIMEOUT_SECONDS
+from pages_publication import UPLOAD_TIMEOUT_SECONDS, verify_publish_receipt
+import publication_volume as public_store
 from qlib_audit_fixes import read_trading_calendar, purge_cfg_splits
 from qlib_live_retrain import (
     configure_asof,
@@ -85,6 +87,7 @@ from board_rules import (
 )
 
 DEPLOY_PROFILE = os.environ.get("QLIB_DEPLOY_PROFILE", "legacy")
+PAGES_DIRECT_ENABLED = DEPLOY_PROFILE == "infi-prod"
 if DEPLOY_PROFILE == "infi-prod":
     APP_NAME = "qlib-prod-daily"
     WEBSITE_APP_NAME = "qlib-prod-website"
@@ -115,6 +118,12 @@ vol_readonly = vol.with_mount_options(read_only=True)
 # writes the website account volume.
 website_simulation = modal.Volume.from_name(WEBSITE_SIM_VOLUME, create_if_missing=True)
 website_simulation_readonly = website_simulation.with_mount_options(read_only=True)
+public_volume = None
+public_volume_readonly = None
+if PAGES_DIRECT_ENABLED:
+    from pages_modal_runtime import publication_volume as public_volume, publication_readonly as public_volume_readonly
+_DAILY_PUBLIC_MOUNTS = {str(public_store.ROOT): public_volume} if PAGES_DIRECT_ENABLED else {}
+_READONLY_PUBLIC_MOUNTS = {str(public_store.ROOT): public_volume_readonly} if PAGES_DIRECT_ENABLED else {}
 PROVIDER_MODE = os.environ.get("QLIB_PROVIDER_MODE", "overlay")
 
 # GPU 容器自带 CUDA driver，默认 PyPI 的 torch wheel 即含 CUDA，无需手动指定 index-url
@@ -222,6 +231,26 @@ image = (
 )
 
 app = modal.App(APP_NAME, image=image)
+
+publish_pages = None
+if PAGES_DIRECT_ENABLED:
+    from pages_modal_runtime import uploader_image, volume_publish
+
+    # Only the public export Volume is visible to the upload credential.
+    pages_image = uploader_image(_RESOLVED_QUANT_CODE.parent)
+    publish_pages = app.function(
+        name="publish_pages",
+        image=pages_image,
+        volumes=_READONLY_PUBLIC_MOUNTS,
+        secrets=[modal.Secret.from_name("pages-publish", required_keys=["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])],
+        cpu=1,
+        memory=2048,
+        timeout=UPLOAD_TIMEOUT_SECONDS,
+        max_containers=1,
+        retries=0,
+        restrict_modal_access=True,
+        single_use_containers=True,
+    )(volume_publish)
 
 CPU_COUNT = 8
 
@@ -4418,13 +4447,13 @@ def _asset_digest(value) -> str:
     return text if text.startswith("sha256:") else f"sha256:{text}"
 
 
-def _postclose_marker_valid(marker, session_date: str, usage_date: str, *, verify_github: bool = True):
+def _postclose_marker_valid(
+    marker, session_date: str, usage_date: str, *, verify_github: bool = True, verify_pages: bool = True
+):
     """Verify a v2 postclose marker against provider/journal/website receipts.
 
-    ``verify_github`` requires a publication token and rechecks the immutable
-    GitHub payloads.  The scheduled 23:00/07:00 read-only checks pass
-    ``False``; they still verify the provider snapshot, journal hashes, local
-    post-states and the website receipt through the read-only status function.
+    The production path verifies the public Volume, website and Pages without
+    any token. ``verify_github`` is used only for the legacy profile.
     A legacy ``preopen_status`` marker is historical evidence only and is never
     accepted as completion for a v2 run.
     """
@@ -4438,7 +4467,8 @@ def _postclose_marker_valid(marker, session_date: str, usage_date: str, *, verif
 
     if not isinstance(marker, dict) or marker.get("schema_version") != 2:
         return False, "marker is not postclose schema v2"
-    if marker.get("status") != "COMPLETED":
+    status = marker.get("status")
+    if status != "COMPLETED" and not (PAGES_DIRECT_ENABLED and not verify_pages and status == "DATA_READY"):
         return False, "marker is not COMPLETED"
     if marker.get("session_date") != session_date or marker.get("usage_date") != usage_date:
         return False, "marker T/U dates changed"
@@ -4473,13 +4503,28 @@ def _postclose_marker_valid(marker, session_date: str, usage_date: str, *, verif
     signal = marker.get("signal") or {}
     if signal.get("record_sha256") != sha256_text(canonical_json(record)):
         return False, "signal journal record changed"
+    signal_files_sha256 = sha256_text(canonical_json(record["files"]))
+    if PAGES_DIRECT_ENABLED and signal.get("files_sha256") != signal_files_sha256:
+        return False, "Pages signal hashes differ from the journal"
     try:
         files, _states = journal.read_payloads(record)
         for market, entry in record["states"].items():
             path = VOL_ROOT / entry["path"]
             if not path.is_file() or sha256_file(path) != entry["sha256"]:
                 return False, f"{market} paper state differs from journal post-state"
-        if verify_github:
+        if PAGES_DIRECT_ENABLED:
+            frozen, public_files = public_store.read_snapshot(
+                public_store.ROOT, session_date, usage_date, expected_digest=marker["public_snapshot"]["digest"],
+            )
+            if (
+                frozen != marker["public_snapshot"]
+                or frozen["kind"] != "daily"
+                or frozen["provider_digest"] != snapshot_digest.removeprefix("sha256:")
+                or frozen["source"] != current_release
+                or any(public_files.get(Path(path).name) != content for path, content in files.items())
+            ):
+                return False, "public Volume snapshot differs from provider, release or signal journal"
+        elif verify_github:
             token = os.environ.get("GITHUB_TOKEN")
             if not token:
                 return False, "GITHUB_TOKEN unavailable for artifact verification"
@@ -4510,6 +4555,20 @@ def _postclose_marker_valid(marker, session_date: str, usage_date: str, *, verif
         return False, "website receipt account contracts differ from marker"
     if result.get("latest_date") != session_date:
         return False, "website receipt latest date is not the session date"
+    if PAGES_DIRECT_ENABLED and any(
+        public_store.sha256(public_files[f"{market}_website_performance.json"].encode())
+        != (result.get("markets") or {}).get(market, {}).get("series_sha256")
+        for market in public_store.MARKETS
+    ):
+        return False, "public Volume NAV differs from the verified website receipt"
+    if PAGES_DIRECT_ENABLED and verify_pages:
+        try:
+            verify_publish_receipt(
+                marker.get("pages"), session_date, usage_date, snapshot_digest.removeprefix("sha256:"),
+                signal_files_sha256, frozen["digest"],
+            )
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            return False, f"public Pages verification failed: {exc}"
     return True, "receipts verified"
 
 
@@ -4518,6 +4577,72 @@ def _write_preopen_marker(status_path: Path, payload: dict) -> None:
 
     write_json(status_path, payload)
     vol.commit()
+
+
+def _seal_pages_inputs(marker, journal, record):
+    """Freeze exactly the public part of two already committed business receipts."""
+    session, usage = marker["session_date"], marker["usage_date"]
+    provider = _asset_digest(marker["provider"]["digest"])
+    release = marker["release_source_sha256"]
+    status = modal.Function.from_name(WEBSITE_APP_NAME, "status").remote(
+        release, provider, session, include_publication_payload=True,
+    )
+    if (
+        status.get("status") not in ("PUBLISHED", "ALREADY_PUBLISHED", "RECOVERED_AFTER_PUBLICATION")
+        or status.get("source_sha256") != release
+        or status.get("asset_digest") != provider
+        or status.get("latest_date") != session
+        or status.get("website_semantic_sha256") != marker["website_semantic_sha256"]
+        or status.get("account_contract_sha256") != marker["account_contract_sha256"]
+    ):
+        raise RuntimeError("cannot seal public data without the matching validated website receipt")
+    files, _ = journal.read_payloads(record)
+    expected_paths = {f"quant/data/signals/{name}" for name in public_store.signal_names(usage)}
+    if set(files) != expected_paths:
+        raise ValueError("journal has an unexpected public signal file set")
+    nav = status["publication_payload"]
+    if set(nav) != set(public_store.MARKETS) or any(
+        public_store.sha256(content.encode()) != status["markets"][market]["series_sha256"]
+        for market, content in nav.items()
+    ):
+        raise ValueError("website returned NAV not bound to the validated receipt")
+    path = VOL_ROOT / "public_name_map.csv"
+    try:
+        _, existing = public_store.read_snapshot(public_store.ROOT, session, usage)
+        name_map = existing.get(public_store.NAME_MAP)
+    except FileNotFoundError:
+        name_map = path.read_text() if path.is_file() else None
+    frozen = public_store.append_day(
+        public_store.ROOT, session, usage, provider.removeprefix("sha256:"), release,
+        {Path(path).name: value for path, value in files.items()}, nav, name_map=name_map,
+    )
+    public_volume.commit()
+    return frozen
+
+
+def _complete_pages(marker, status_path):
+    import time
+
+    session_date = marker["session_date"]
+    usage_date = marker["usage_date"]
+    provider_digest = _asset_digest(marker["provider"]["digest"]).removeprefix("sha256:")
+    pages = publish_pages.remote(
+        session_date, usage_date, provider_digest, signal_files_sha256=marker["signal"]["files_sha256"],
+        snapshot_sha256=marker["public_snapshot"]["digest"],
+    )
+    if pages.get("status") != "PUBLISHED":
+        raise RuntimeError("Pages upload returned no verified production receipt")
+    completed = {
+        **marker,
+        "status": "COMPLETED",
+        "pages": pages,
+        "stages": {**marker["stages"], "pages": "SUCCEEDED"},
+        "completed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    _write_preopen_marker(status_path, completed)
+    release = pages["release"]
+    print(f"[cron] {usage_date} public Pages verified at {release.get('build_sha256')}", flush=True)
+    return completed
 
 
 _INVOCATION_ORIGINS = frozenset({"NATURAL_SCHEDULE", "SCHEDULED_RECOVERY", "OPERATOR_OVERRIDE"})
@@ -4599,13 +4724,19 @@ def _run_preopen_cycle(
     release_sha = _code_source_sha()
     status_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
     vol.reload()
+    if PAGES_DIRECT_ENABLED:
+        public_volume.reload()
+        public_store.check_next(public_store.ROOT, session_date, usage_date)
     if status_path.is_file():
         try:
             prior = json.loads(status_path.read_text())
         except Exception:
             prior = None
-        valid, reason = _postclose_marker_valid(prior, session_date, usage_date)
+        valid, reason = _postclose_marker_valid(prior, session_date, usage_date, verify_pages=False)
         if valid:
+            if PAGES_DIRECT_ENABLED:
+                print(f"[cron] {usage_date} data receipts verified; checking Pages without recalculation", flush=True)
+                return {"status": "COMPLETED", "marker": _complete_pages(prior, status_path)}
             print(f"[cron] postclose marker verified ({reason}); retry skipped", flush=True)
             return {
                 "status": "ALREADY_COMPLETED",
@@ -4678,7 +4809,7 @@ def _run_preopen_cycle(
     }
     marker = {
         "schema_version": 2,
-        "status": "COMPLETED",
+        "status": "DATA_READY" if PAGES_DIRECT_ENABLED else "COMPLETED",
         "session_date": session_date,
         "usage_date": usage_date,
         "provider_calendar_end": provider.get("calendar_end"),
@@ -4696,6 +4827,7 @@ def _run_preopen_cycle(
         },
         "signal": {
             "record_sha256": sha256_text(canonical_json(record)),
+            "files_sha256": sha256_text(canonical_json(record["files"])),
             "stage": record.get("stage"),
             "github_commit": record.get("github_commit"),
         },
@@ -4710,7 +4842,9 @@ def _run_preopen_cycle(
         "account_contract_sha256": account_shas,
         "stages": {name: stage.get("status") for name, stage in (result.get("stages") or {}).items()},
         "resources": resources,
-        "completed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "data_ready_at_utc" if PAGES_DIRECT_ENABLED else "completed_at_utc": time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+        ),
     }
     metrics_path = VOL_ROOT / "metrics" / usage_date / f"{int(time.time())}-{uuid.uuid4().hex[:8]}.json"
     write_json(
@@ -4723,7 +4857,11 @@ def _run_preopen_cycle(
             "stages": result.get("stages") or {},
         },
     )
+    if PAGES_DIRECT_ENABLED:
+        marker["public_snapshot"] = _seal_pages_inputs(marker, journal, record)
     _write_preopen_marker(status_path, marker)
+    if PAGES_DIRECT_ENABLED:
+        marker = _complete_pages(marker, status_path)
     print(f"[cron] ✅ {usage_date} publication receipts verified and postclose marker written", flush=True)
     return {**result, "marker": marker, "provider": provider}
 
@@ -4740,12 +4878,11 @@ def _evening_overrides(now=None):
 
 
 @app.function(
-    volumes={str(VOL_ROOT): vol},
+    volumes={str(VOL_ROOT): vol, **_DAILY_PUBLIC_MOUNTS},
     schedule=modal.Cron("0 18 * * 1-5", timezone="Asia/Shanghai"),  # T 收盘后：T 数据 -> T NAV -> U 榜单
     # ⚠️ 此 schedule 行曾被重构编辑意外吞掉（2026-09-28 gate 上线时），导致 09-29 静默无调度——
     #    任何触碰此装饰器的编辑后必须运行 tests/test_cron_gate.py 的守护测试。
-    secrets=[modal.Secret.from_name(_GH_SECRET_NAME := "github-push")],
-    # Research placeholders cannot authorize publication; production needs GITHUB_TOKEN.
+    secrets=[] if PAGES_DIRECT_ENABLED else [modal.Secret.from_name(_GH_SECRET_NAME := "github-push")],
     timeout=MAIN_TIMEOUT_SECONDS,
     nonpreemptible=True,  # 调度入口：被抢占则当天任务丢失；自身运行时间短，3x 成本增量极小
     # ⚠️ R02 序列化契约：max_containers=1 使 Modal 平台串行执行 daily_cron——23:15 补跑转发
@@ -4790,6 +4927,8 @@ def _readonly_verify(session_date: str, usage_date: str):
 
     marker_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
     vol.reload()
+    if PAGES_DIRECT_ENABLED:
+        public_volume_readonly.reload()
     if not marker_path.is_file():
         raise RuntimeError(
             f"[alert] postclose marker {usage_date} is missing "
@@ -4814,11 +4953,12 @@ def _readonly_verify(session_date: str, usage_date: str):
         "release_source_sha256": marker.get("release_source_sha256"),
         "website_semantic_sha256": marker.get("website_semantic_sha256"),
         "account_contract_sha256": marker.get("account_contract_sha256"),
+        "pages_deployment_id": (marker.get("pages") or {}).get("deployment_id"),
     }
 
 
 @app.function(
-    volumes={str(VOL_ROOT): vol_readonly},
+    volumes={str(VOL_ROOT): vol_readonly, **_READONLY_PUBLIC_MOUNTS},
     cpu=1,
     memory=1024,
     timeout=5 * 60,
@@ -4847,7 +4987,7 @@ def daily_postclose_check():
 
 
 @app.function(
-    volumes={str(VOL_ROOT): vol_readonly},
+    volumes={str(VOL_ROOT): vol_readonly, **_READONLY_PUBLIC_MOUNTS},
     cpu=1,
     memory=1024,
     timeout=BACKUP_TIMEOUT_SECONDS,
@@ -4872,6 +5012,8 @@ def daily_evening_retry():
     if dates is None:
         return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
     session_date, usage_date = dates
+    if PAGES_DIRECT_ENABLED:
+        public_volume_readonly.reload()
     marker_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
     if marker_path.is_file():
         try:
@@ -4897,7 +5039,7 @@ def daily_evening_retry():
 
 
 @app.function(
-    volumes={str(VOL_ROOT): vol_readonly},
+    volumes={str(VOL_ROOT): vol_readonly, **_READONLY_PUBLIC_MOUNTS},
     cpu=1,
     memory=1024,
     timeout=5 * 60,
@@ -4960,7 +5102,7 @@ def _run_daily_signal_cycle(
     *,
     invocation_origin: str,
 ):
-    """云端全自动每日信号：三池 canonical（csi1000/csi500/csi300）→ GitHub API 提交。
+    """云端全自动每日信号：三市场 canonical 与独立 paper state。
 
     ``allow_lag`` is an explicit operator override for a single-session
     upstream data lag.  It publishes the ranking only; the existing paper
@@ -4973,14 +5115,12 @@ def _run_daily_signal_cycle(
       - quant/data/signals/<date>_paper_portfolio[_csi500|_csi300].json
       - quant/data/signals/<date>_mvp_metadata[_csi500|_csi300].json
 
-    发布顺序由 Volume journal 固化（PREPARED → GITHUB_PUBLISHED →
-    VOLUME_COMMITTED）：先冻结全部载荷与哈希，再推送 GitHub，最后落盘三池
-    状态；任何中断都由后续（补跑/重试/次日）运行按冻结载荷幂等完成。
+    Volume journal 先冻结全部载荷及哈希，再落盘三池状态；任何中断均按
+    冻结载荷恢复。旧 profile 保留 GitHub 提交阶段，生产不写 GitHub。
     跨运行互斥由装饰器 max_containers=1 的平台单执行保证（本函数内不得引入
     Volume 文件锁等非原子互斥）；journal 是串行执行内的单写者状态机。
     ChiNext 日更暂时停用；研究函数和历史 artifacts 保留，待新模型重新通过
-    production gate 后再显式恢复 scheduled publication。
-    需 Modal Secret `github-push`（含 GITHUB_TOKEN，对 fork 仓库 Contents 读写权限的 PAT）。"""
+    production gate 后再显式恢复 scheduled publication。"""
     import os
     import uuid
     from datetime import date, datetime
@@ -5017,8 +5157,10 @@ def _run_daily_signal_cycle(
     from publication_journal import FilesystemStorage, PublicationJournal
 
     invocation_id = uuid.uuid4().hex
-    token = os.environ["GITHUB_TOKEN"]
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    headers = None
+    if not PAGES_DIRECT_ENABLED:
+        token = os.environ["GITHUB_TOKEN"]
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     storage = FilesystemStorage(VOL_ROOT, reload_fn=vol.reload, commit_fn=vol.commit)
     journal = PublicationJournal(storage)
     try:
@@ -5338,26 +5480,27 @@ def _complete_journal_publication(record, journal, headers):
     from github_commit import push_files
 
     files, states = journal.read_payloads(record)
-    published = _github_existing_files(list(files), headers)
-    missing = journal.plan_completion(record, published)
-    print(
-        f"[cron] journal {record['signal_date']}: stage={record['stage']}, "
-        f"published={len(files) - len(missing)}/{len(files)}"
-    )
-    if missing:
-        commit_sha = push_files(
-            token=os.environ["GITHUB_TOKEN"],
-            repo=GITHUB_REPO,
-            branch=SIGNAL_BRANCH,
-            files={path: files[path] for path in missing},
-            message=(
-                f"chore(signal): {record['signal_date']} repair/publish " f"{len(missing)} signal artifacts (cron)"
-            ),
+    if headers is not None:
+        published = _github_existing_files(list(files), headers)
+        missing = journal.plan_completion(record, published)
+        print(
+            f"[cron] journal {record['signal_date']}: stage={record['stage']}, "
+            f"published={len(files) - len(missing)}/{len(files)}"
         )
-        record = journal.mark(record, "GITHUB_PUBLISHED", github_commit=commit_sha)
-        print(f"[cron] ✅ 已推送 {len(missing)} 个 canonical 文件: {record['signal_date']}")
-    elif record["stage"] == "PREPARED":
-        record = journal.mark(record, "GITHUB_PUBLISHED")
+        if missing:
+            commit_sha = push_files(
+                token=os.environ["GITHUB_TOKEN"],
+                repo=GITHUB_REPO,
+                branch=SIGNAL_BRANCH,
+                files={path: files[path] for path in missing},
+                message=(
+                    f"chore(signal): {record['signal_date']} repair/publish " f"{len(missing)} signal artifacts (cron)"
+                ),
+            )
+            record = journal.mark(record, "GITHUB_PUBLISHED", github_commit=commit_sha)
+            print(f"[cron] ✅ 已推送 {len(missing)} 个 canonical 文件: {record['signal_date']}")
+        elif record["stage"] == "PREPARED":
+            record = journal.mark(record, "GITHUB_PUBLISHED")
 
     current = {}
     for market, entry in record["states"].items():
@@ -5388,19 +5531,20 @@ def _verify_committed_record(record, journal, headers):
     from github_commit import push_files
 
     files, _states = journal.read_payloads(record)
-    published = _github_existing_files(list(files), headers)
-    missing = journal.plan_completion(record, published)
-    if missing:
-        push_files(
-            token=os.environ["GITHUB_TOKEN"],
-            repo=GITHUB_REPO,
-            branch=SIGNAL_BRANCH,
-            files={path: files[path] for path in missing},
-            message=(
-                f"chore(signal): {record['signal_date']} restore " f"{len(missing)} missing immutable artifacts (cron)"
-            ),
-        )
-        print(f"[cron] ⚠️ 已恢复 {len(missing)} 个缺失的已发布文件: {record['signal_date']}")
+    if headers is not None:
+        published = _github_existing_files(list(files), headers)
+        missing = journal.plan_completion(record, published)
+        if missing:
+            push_files(
+                token=os.environ["GITHUB_TOKEN"],
+                repo=GITHUB_REPO,
+                branch=SIGNAL_BRANCH,
+                files={path: files[path] for path in missing},
+                message=(
+                    f"chore(signal): {record['signal_date']} restore " f"{len(missing)} missing immutable artifacts (cron)"
+                ),
+            )
+            print(f"[cron] ⚠️ 已恢复 {len(missing)} 个缺失的已发布文件: {record['signal_date']}")
     current = {}
     for market, entry in record["states"].items():
         p = VOL_ROOT / entry["path"]
@@ -5436,6 +5580,16 @@ def _update_code_name_map(headers):
                 else:
                     raise
         name_csv = name_df.to_csv(index=False)
+        if headers is None:
+            if name_df.empty or not {"code", "name"}.issubset(name_df.columns):
+                raise ValueError("invalid stock name map")
+            path = VOL_ROOT / "public_name_map.csv"
+            if not path.is_file() or path.read_text() != name_csv:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(name_csv)
+                tmp.replace(path)
+                vol.commit()
+            return
 
         def _get(url):
             response = requests.get(url, headers=headers, timeout=30)
@@ -5462,7 +5616,7 @@ def _update_code_name_map(headers):
         else:
             print("[cron] 名称映射无变化，跳过")
     except Exception as e:  # pylint: disable=W0703
-        print(f"[cron] ⚠️ 名称映射更新失败（不影响信号推送）: {e}")
+        print(f"[cron] ⚠️ 名称映射更新失败（不影响发布）: {e}")
 
 
 @app.function(

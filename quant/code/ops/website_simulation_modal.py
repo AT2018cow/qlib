@@ -21,7 +21,7 @@ ensure_quant_import_paths()
 sys.path.insert(0, str(CODE / "research/regime_reselection"))
 
 import modal
-from modal_qlib_cn_a10g import WEBSITE_APP_NAME, WEBSITE_SIM_VOLUME, image, vol as data_volume
+from modal_qlib_cn_a10g import PAGES_DIRECT_ENABLED, WEBSITE_APP_NAME, WEBSITE_SIM_VOLUME, image, vol as data_volume
 from website_replay_core import (
     _build_market_impl as _core_build_market_impl,
     _cached_model as _core_cached_model,
@@ -228,7 +228,10 @@ def billing_status():
     max_containers=1,
     retries=0,
 )
-def status(expected_source_sha256: str, asset_digest: str = "", expected_latest_date: str = ""):
+def status(
+    expected_source_sha256: str, asset_digest: str = "", expected_latest_date: str = "",
+    include_publication_payload: bool = False,
+):
     """Read-only validated publication receipt lookup for the daily coordinator."""
     from research_identity import account_contract_manifest, source_manifest, website_semantic_manifest
     from website_simulation import account_contract_for_market
@@ -277,7 +280,7 @@ def status(expected_source_sha256: str, asset_digest: str = "", expected_latest_
             "source_sha256": expected_source_sha256,
             "asset_digest": asset_digest,
         }
-    return {
+    output = {
         "status": receipt.get("status"),
         "source_sha256": receipt.get("source_sha256"),
         "website_semantic_sha256": receipt.get("website_semantic_sha256"),
@@ -288,6 +291,13 @@ def status(expected_source_sha256: str, asset_digest: str = "", expected_latest_
         "files": receipt.get("files"),
         "markets": receipt.get("markets"),
     }
+    if include_publication_payload:
+        from website_volume_receipt import public_nav
+
+        if not PAGES_DIRECT_ENABLED:
+            raise ValueError("public archive is not enabled")
+        output["publication_payload"] = public_nav("/simulation", receipt, asset_digest)
+    return output
 
 
 def _run_market_worker(job):
@@ -369,7 +379,7 @@ def build_market_incremental(job):
 
 @app.function(
     volumes={"/simulation": simulation, "/data": data_volume_readonly},
-    secrets=[modal.Secret.from_name("github-push")],
+    secrets=[] if PAGES_DIRECT_ENABLED else [modal.Secret.from_name("github-push")],
     timeout=WEBSITE_STAGE_TIMEOUT_SECONDS,
     cpu=1,
     memory=2048,
@@ -463,6 +473,10 @@ def daily(expected_source_sha256: str, expected_provider_end: str = ""):
     # Workers run in separate containers.  The coordinator must reload before
     # hashing their immutable result/ledger files into the publication receipt.
     simulation.reload()
+    if PAGES_DIRECT_ENABLED:
+        from website_volume_receipt import publish_nav
+
+        return publish_nav(results, source, asset, simulation_root="/simulation", commit_fn=simulation.commit)
     return publish_results(results, source, asset, token=os.environ["GITHUB_TOKEN"])
 
 

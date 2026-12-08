@@ -60,3 +60,50 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 ```
 
 部署前必须核对 selector 实际解析到生产 App/Volume，不能仅以变量非空代替核对。部署后只读核对两个 App 的版本和提交、Daily 四个 cron、Website 无 cron、函数资源与 `daily_cron` 单容器限制；之后按自然运行结果核验 provider receipt、三市场 journal/paper state、website receipt 和网页更新。若 23:00 检查时主任务仍在运行，23:15 恢复会排队；不得绕开协调器并发重跑。
+
+### Pages 从 Modal Volume 直接发布
+
+本节描述 Volume 发布链路。隔离预览、一次性补发、App 切换和切换后的自然运行分别验收。
+
+生产侧只向 Modal 写每日榜单和收益，不再自动写 GitHub。GitHub 保留代码、冻结研究证据和网页合同测试。现有网站开发工作流只构建冻结夹具，不上传公网。Cloudflare 仍托管正式站，其现有项目、域名和历史日历不变。
+
+- `qlib-prod-data` 仍保存 Provider、信号 journal 和独立 paper state。`qlib-prod-website-simulation` 仍保存网站模拟的结果、账本和续算祖先。模型、执行和收益计算合同不变。
+- `qlib-prod-publication` 只保存网站可公开的数据。固定历史基线后，每个交易日一个不可变快照，包含三市场 12 个 signal sidecar 和 3 条 NAV 曲线，绑定 Provider、发布源码、前一交易日快照和实际字节。名称表更新失败不阻断，沿用已有映射。缺多市场文件、缺档或摘要偏离均停止发布。
+- `publish_pages` 只读公开卷，用已随 App 部署的代码构建和上传，不克隆仓库，不挂载 Provider 或账户卷。网站保留最近一年及首日比较需要的前一交易日，旧数据留在归档。上传前后核对同一份不可变快照、三个市场的实际文件和 v1/v2 六个日期索引。协调器仅在公网验证通过后把 `DATA_READY` 改为 `COMPLETED`。仅上传失败时，23:15 复验并从冻结快照重传。
+- 上传函数单独引用 `pages-publish`，包含 `CLOUDFLARE_ACCOUNT_ID` 和仅授权 `Cloudflare Pages: Edit` 的 `CLOUDFLARE_API_TOKEN`。两个生产计算入口和巡检不需要 GitHub PAT。现有 Secret 保留至正式验收及回滚窗口结束。
+
+#### 历史基线和预览
+
+从最后一份已通过旧链路业务验收的 GitHub 提交生成基线。T 为收益估值日，U 为榜单使用日。先准备 SHA 固定的源文件清单、原始 Git 数据压缩包和完整基线 JSON，在本机留一份独立备份。基线必须覆盖切换前最后一次生产，不可漏掉并发 cron 新写入的日期。
+
+```bash
+.venv/bin/python quant/code/ops/prepare_publication_baseline.py \
+  --commit "$CUTOFF_GIT_SHA" --session-date "$PAGES_SESSION_DATE" \
+  --usage-date "$PAGES_USAGE_DATE" --output "$PAGES_BASELINE_DIR"
+```
+
+将 `baseline.json` 写至新建独立 Volume 的根目录并核对摘要，压缩包和 `inventory.json` 放在迁移归档路径。已有文件不覆盖。现有 App 和生产数据卷无需写入。仅前台调用固定预览入口，不能把预览别名配置成生产分支。调用前为镜像构建、排队、10 分钟函数预算及回执下载预留启动器超时。
+
+```bash
+.venv/bin/modal run --profile "$QUANT_MODAL_PROFILE" --env "$QUANT_MODAL_ENVIRONMENT" \
+  --write-result "$PAGES_PREVIEW_RECEIPT" quant/code/ops/preview_pages_modal.py::preview \
+  --session-date "$PAGES_SESSION_DATE" --usage-date "$PAGES_USAGE_DATE" \
+  --snapshot-sha256 "$PAGES_SNAPSHOT_SHA256"
+```
+
+预览验收三市场排名、收益、两个版本的日期索引及同站样式，确认正式别名没有移动。演练上游中断和仅上传失败的情况时，分别验证私有 journal 恢复及公开快照重传，不用手动重跑代替自然验收。
+
+#### 正式切换和回退
+
+上一周期 07:00 巡检结束后、下一次 18:00 主跑前，在两个 App 都空闲时核对旧链路最新 T/U、三市场账户状态、历史基线摘要和已验收预览一致。从同一固定代码提交先部署 Website，再部署 Daily。首轮验收检查无新增 GitHub 数据提交、Volume 快照完整、网站三个市场更新，以及 23:00、23:15 和次日 07:00 的真实自然任务。上线前不删除旧 Git 文件。上线后另行审核冻结测试、研究及历史文档依赖，才从当前跟踪树移除冗余生产数据，不重写历史。
+
+预览或上传失败时不切换正式站。正式站回退至已验收的 Pages 部署不回退模拟账户或 Provider。首轮 Volume-only 已推进以后，若需要撤回生产 Apps，应先核对新 journal 和封存数据之后再定回退起点，不反滚账户状态或直接补写漏掉的 Git 历史。
+
+在 Modal 工作区之外保留基线备份和后续日快照。运行后可用 `modal volume get` 将 `/days` 下载到新的日期化本机备份目录。保留 `baseline.json` 和快照 JSON 原字节，在恢复前核对摘要及交易日链。不把 Cloudflare 的部署记录当历史归档。
+
+#### 2026-12-08 预览验证记录
+
+- 从 Git 提交 `2cbeecc77535bf004e5a015f1e94a13f110b1eeb` 导入 T=2026-12-07、U=2026-12-08 的基线。重新下载独立 Volume 迁移压缩包，逐一比对 794 个路径的 SHA-256。本机另存压缩包与清单。
+- 隔离预览使用固定快照 `85786b52c040bf8efe073822eef113f4d74ee029c63c417156ad54dfa61a789c`，每市场 44 个日期。公网逐文件验证 15 个榜单/收益文件、六个 v1/v2 日期索引，另抽查六个历史榜单并确认 CSS 和 JS 字节。预览未改动正式别名。Chromium 交互检查因本机缺少系统库未运行，不能作为浏览器验收证据。
+- 使用相同预览产物一次性补发正式 Pages，独立回读 21 个发布文件及三市场历史样本。此次没有部署 App 或修改 cron。12 月 8 日 07:00 的旧版自然巡检返回 `OK`，三市场账户合同和 Provider 摘要与已导入基线吻合。
+- 本次切换不移除 Git 旧数据。继续沿用相同的 Provider、策略、账户合同与网站续算身份。App 部署成功及首次新链路自然运行分开验收。

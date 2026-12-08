@@ -1,0 +1,324 @@
+"""Build, upload and verify the static dashboard with Cloudflare Pages."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import publication_volume as store
+
+
+PROJECT = "qliba158"
+PUBLIC_URL = f"https://{PROJECT}.pages.dev"
+PREVIEW_BRANCH = "modal-preview"
+MARKETS = {"csi300": "_csi300", "csi500": "_csi500", "csi1000": ""}
+RELEASE_FILE = "deployment-receipt.json"
+UPLOAD_TIMEOUT_SECONDS = 600
+
+
+def _sha256(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _check_dates(session_date, usage_date):
+    if any(date.fromisoformat(day).isoformat() != day for day in (session_date, usage_date)):
+        raise ValueError("Pages dates must be ISO trading dates")
+    if session_date >= usage_date:
+        raise ValueError("Pages signal usage date must be after the valuation date")
+
+
+def _public_paths(usage_date):
+    for market, suffix in MARKETS.items():
+        yield f"signals/{market}_forward_performance.json"
+        for kind, extension in (
+            ("top20_lgb158", "csv"),
+            ("mvp_metadata", "json"),
+            ("chart", "json"),
+            ("paper_portfolio", "json"),
+        ):
+            yield f"signals/{usage_date}_{kind}{suffix}.{extension}"
+
+
+def _index_path(suffix):
+    return f"signals/available_dates_v2{suffix}.json"
+
+
+def _signal_hash(files, usage_date):
+    signal_files = {
+        "quant/data/" + path: files[path]
+        for path in _public_paths(usage_date)
+        if path.startswith(f"signals/{usage_date}_")
+    }
+    return _sha256(json.dumps(signal_files, sort_keys=True, separators=(",", ":")).encode())
+
+
+def build_release(
+    site, *, session_date, usage_date, provider_digest="", signal_files_sha256="", commit="", snapshot_sha256=""
+):
+    """Bind three markets and both index versions to one frozen build."""
+    _check_dates(session_date, usage_date)
+    if not (re.fullmatch(r"[0-9a-f]{40}", commit) or re.fullmatch(r"[0-9a-f]{64}", snapshot_sha256)):
+        raise ValueError("Pages release requires an immutable input identity")
+    site = Path(site)
+    digests = set()
+    for market, suffix in MARKETS.items():
+        index = json.loads((site / _index_path(suffix)).read_bytes())
+        nav = json.loads((site / f"signals/{market}_forward_performance.json").read_bytes())
+        metadata = json.loads((site / f"signals/{usage_date}_mvp_metadata{suffix}.json").read_bytes())
+        publication = metadata["publication"]
+        if index.get("version") != 2 or (index.get("dates") or [None])[0] != usage_date:
+            raise ValueError(f"{market}: Pages signal index is not on {usage_date}")
+        if (
+            nav.get("market") != market
+            or nav.get("schema_version") != 3
+            or nav.get("status") != "active"
+            or nav.get("latest_date") != session_date
+        ):
+            raise ValueError(f"{market}: Pages simulated account is not on {session_date}")
+        digest = nav.get("provider_archive_sha256", "")
+        if (
+            metadata.get("market") != market
+            or publication.get("status") != "PASS"
+            or publication.get("publication_mode") != "CANONICAL_T1"
+            or publication.get("lag_sessions") != 0
+            or publication.get("signal_data_date") != session_date
+            or publication.get("usage_date") != usage_date
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or metadata["provider"].get("calendar_end") != session_date
+            or metadata["provider"].get("archive_sha256") != digest
+            or (provider_digest and provider_digest != digest)
+        ):
+            raise ValueError(f"{market}: Pages signal and account do not match the expected production provider")
+        digests.add(digest)
+    if len(digests) != 1:
+        raise ValueError("Pages markets have different provider archives")
+    payloads = {path: (site / path).read_bytes() for path in _public_paths(usage_date)}
+    if not all(payloads.values()):
+        raise ValueError("Pages release contains an empty market artifact")
+    files = {path: _sha256(data) for path, data in payloads.items()}
+    if signal_files_sha256 and _signal_hash(files, usage_date) != signal_files_sha256:
+        raise ValueError("Pages signal files differ from the production journal")
+    release = {
+        "schema_version": 2 if snapshot_sha256 else 1,
+        "session_date": session_date,
+        "usage_date": usage_date,
+        "provider_digest": digests.pop(),
+        "files": files,
+    }
+    if snapshot_sha256:
+        inventory = {str(p.relative_to(site)): _sha256(p.read_bytes()) for p in site.rglob("*") if p.is_file()}
+        release["build_sha256"] = _sha256(json.dumps(inventory, sort_keys=True).encode())
+        release["snapshot_sha256"] = snapshot_sha256
+        indexes = [
+            path
+            for suffix in MARKETS.values()
+            for path in (f"signals/available_dates{suffix}.json", _index_path(suffix))
+        ]
+        release["indexes"] = {path: inventory[path] for path in indexes}
+    else:
+        release["commit"] = commit
+    return release
+
+
+def _read(url, headers=None):
+    request = Request(
+        url, headers={"Cache-Control": "no-cache", "User-Agent": "Qlib-Pages-Publisher/1.0", **(headers or {})}
+    )
+    with urlopen(request, timeout=8) as response:
+        return response.read()
+
+
+def _verify_public(release, base):
+    """Require the exact market files and the usage date advertised by the indexes."""
+    expected = {**release["files"], **release.get("indexes", {})}
+    urls = list(dict.fromkeys([*expected, *(_index_path(suffix) for suffix in MARKETS.values())]))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for path, payload in zip(urls, pool.map(lambda path: _read(f"{base}/{path}"), urls)):
+            if path in expected:
+                if _sha256(payload) != expected[path]:
+                    raise ValueError(f"public file differs from Pages release: {path}")
+            else:
+                index = json.loads(payload)
+                if index.get("version") != 2 or (index.get("dates") or [None])[0] != release["usage_date"]:
+                    raise ValueError(f"public date index does not advertise {release['usage_date']}: {path}")
+
+
+def verify_publish_receipt(
+    receipt, session_date, usage_date, provider_digest, signal_files_sha256="", snapshot_sha256=""
+):
+    """Validate a stored production receipt without credentials or write access."""
+    release = (receipt or {}).get("release", {})
+    files = release.get("files", {})
+    if (
+        (receipt or {}).get("status") != "PUBLISHED"
+        or (receipt or {}).get("url") != PUBLIC_URL
+        or not (receipt or {}).get("deployment_id")
+        or release.get("schema_version") != (2 if snapshot_sha256 else 1)
+        or (not snapshot_sha256 and not re.fullmatch(r"[0-9a-f]{40}", release.get("commit", "")))
+        or (
+            snapshot_sha256
+            and (
+                release.get("snapshot_sha256") != snapshot_sha256
+                or not re.fullmatch(r"[0-9a-f]{64}", release.get("build_sha256", ""))
+                or set(release.get("indexes", {}))
+                != {
+                    f"signals/available_dates{version}{suffix}.json"
+                    for version in ("", "_v2")
+                    for suffix in MARKETS.values()
+                }
+                or not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in release["indexes"].values())
+            )
+        )
+        or release.get("session_date") != session_date
+        or release.get("usage_date") != usage_date
+        or release.get("provider_digest") != provider_digest
+        or set(files) != set(_public_paths(usage_date))
+        or not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in files.values())
+        or (signal_files_sha256 and _signal_hash(files, usage_date) != signal_files_sha256)
+    ):
+        raise ValueError("Pages release receipt does not match this production session")
+    _verify_public(release, PUBLIC_URL)
+
+
+def _canonical(account_id, token):
+    payload = json.loads(
+        _read(
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{PROJECT}",
+            {"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+    )
+    if not payload.get("success") or payload["result"].get("production_branch") != "main":
+        raise ValueError("Cloudflare Pages production branch is not main")
+    return payload["result"].get("canonical_deployment") or {}
+
+
+def _read_release(base):
+    try:
+        payload = _read(f"{base}/{RELEASE_FILE}")
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return None
+    # Existing Pages projects serve index.html for unmatched routes without a 404 page.
+    if payload.lstrip().lower().startswith(b"<!doctype html>"):
+        return None
+    return json.loads(payload)
+
+
+def upload_site(site, release, *, preview, env, account, token):
+    """Direct Upload with a pinned public readback and no data-date regression."""
+    branch = PREVIEW_BRANCH if preview else "main"
+    base = f"https://{PREVIEW_BRANCH}.{PROJECT}.pages.dev" if preview else PUBLIC_URL
+    current = _canonical(account, token)  # guard against preview branch becoming production
+    if preview:
+        deployed = _read_release(base)
+    else:
+        deployed = None
+        deployed_url = current.get("url", "")
+        if re.fullmatch(rf"https://[0-9a-f]+\.{PROJECT}\.pages\.dev", deployed_url):
+            deployed = _read_release(deployed_url)
+        for suffix in MARKETS.values():
+            index = json.loads(_read(f"{base}/{_index_path(suffix)}"))
+            if (index.get("dates") or ["0000-00-00"])[0] > release["usage_date"]:
+                raise ValueError("refusing to replace a newer public Pages release")
+    if deployed != release:
+        subprocess.run(
+            [
+                "wrangler",
+                "pages",
+                "deploy",
+                str(site),
+                f"--project-name={PROJECT}",
+                f"--branch={branch}",
+                "--commit-message",
+                f"qlib static build {release['build_sha256']}",
+                "--skip-caching",
+            ],
+            cwd=site.parent,
+            env={
+                **env,
+                "CLOUDFLARE_ACCOUNT_ID": account,
+                "CLOUDFLARE_API_TOKEN": token,
+                "WRANGLER_SEND_METRICS": "false",
+            },
+            check=True,
+            timeout=120,
+        )
+    for attempt in range(6):
+        try:
+            current = {} if preview else _canonical(account, token)
+            if not preview:
+                url = current.get("url", "")
+                if (
+                    not current.get("id")
+                    or not re.fullmatch(rf"https://[0-9a-f]+\.{PROJECT}\.pages\.dev", url)
+                    or _read_release(url) != release
+                ):
+                    raise ValueError("Cloudflare canonical deployment differs from the verified build")
+            if _read_release(base) != release:
+                raise ValueError("public release manifest does not match the uploaded build")
+            _verify_public(release, base)
+            return {
+                "status": "PREVIEWED" if preview else "PUBLISHED",
+                "url": base,
+                "deployment_id": current.get("id"),
+                "release": release,
+            }
+        except (OSError, ValueError):
+            if attempt == 5:
+                raise
+            time.sleep(4)
+
+
+def publish_pages(
+    session_date: str,
+    usage_date: str,
+    provider_digest: str = "",
+    preview: bool = False,
+    signal_files_sha256: str = "",
+    snapshot_sha256: str = "",
+    *,
+    root=store.ROOT,
+    checkout="/root/pages_checkout",
+):
+    """Build baked code with the read-only Volume snapshot; never fetch data or code from GitHub."""
+    _check_dates(session_date, usage_date)
+    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    token = os.environ["CLOUDFLARE_API_TOKEN"]
+    if not re.fullmatch(r"[0-9a-f]{32}", account) or not token:
+        raise ValueError("Cloudflare Pages credentials are invalid")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "SSL_CERT_FILE") if key in os.environ}
+    with TemporaryDirectory(prefix="pages-publish-") as temp:
+        signals = Path(temp) / "signals"
+        snapshot = store.materialize(root, signals, session_date, usage_date, expected_digest=snapshot_sha256)
+        if (provider_digest and provider_digest != snapshot["provider_digest"]) or (
+            not preview and not snapshot_sha256
+        ):
+            raise ValueError("Pages upload needs the approved Volume snapshot identity")
+        site = Path(temp) / "site"
+        subprocess.run(
+            ["bash", "quant/website/build_site.sh", str(site), str(signals)],
+            cwd=checkout,
+            env=env,
+            check=True,
+            timeout=120,
+        )
+        release = build_release(
+            site,
+            session_date=session_date,
+            usage_date=usage_date,
+            provider_digest=snapshot["provider_digest"],
+            signal_files_sha256=signal_files_sha256,
+            snapshot_sha256=snapshot["digest"],
+        )
+        (site / RELEASE_FILE).write_text(json.dumps(release, sort_keys=True) + "\n", encoding="utf-8")
+        return upload_site(site, release, preview=preview, env=env, account=account, token=token)

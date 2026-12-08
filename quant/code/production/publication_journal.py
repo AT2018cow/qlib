@@ -1,16 +1,14 @@
-"""Durable publication journal for the daily canonical cron (R02).
+"""Durable signal/account journal for the daily canonical cron (R02).
 
-GitHub publication and Modal Volume state advancement are two independent
-systems.  A crash between ``push_files`` and the paper-state commit can leave
-GitHub ahead of the account, while a rerun cannot regenerate byte-identical
-proposals (preopen timestamps, frozen ST snapshots, execution context).  The
-review (2026-10-18, R02) requires a re-entrant commit state machine:
+A crash during state advancement must be replayed from frozen bytes, not from
+live prices, timestamps, or an external Git branch. Volume-first production
+uses PREPARED -> VOLUME_COMMITTED. The legacy Git profile still uses:
 
     PREPARED -> GITHUB_PUBLISHED -> VOLUME_COMMITTED
 
 The journal freezes the complete publication intent (artifact file contents +
-paper state payloads, all SHA256-addressed) on the Volume *before* the GitHub
-push.  A rerun never regenerates from live inputs: it reloads the frozen
+paper state payloads, all SHA256-addressed) *before* any state write or legacy
+GitHub push. A rerun never regenerates from live inputs: it reloads the frozen
 payloads, verifies any already-published bytes against the recorded hashes and
 idempotently completes the remaining stages.  Any divergence fails closed with
 ``BLOCKED_MANUAL_RECOVERY`` instead of silently rewriting or double-executing.
@@ -21,7 +19,7 @@ Modal Volumes are not a compare-and-swap medium: read-write-reread on a lease
 file cannot exclude two containers (the first review round rejected that
 approach).  Cross-run serialization is therefore delegated to the Modal
 platform: ``daily_cron`` runs with ``max_containers=1``, so the scheduler and
-the 08:00 second chance (which forwards into ``daily_cron``) queue behind the
+the 23:15 recovery (which forwards into ``daily_cron``) queue behind the
 active run and can never overlap.  The journal is the single-writer, crash-
 consistent state machine *inside* that serialized execution; every state write
 is additionally guarded by the recorded prior/post SHA256 (fencing by

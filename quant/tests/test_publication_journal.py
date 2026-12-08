@@ -610,3 +610,33 @@ def test_modal_verify_helper_checks_volume_states(tmp_path, monkeypatch):
     (tmp_path / STATES["csi500"]["path"]).write_bytes(STATES["csi500"]["content"].encode() + b" ")
     with pytest.raises(JournalCorrupt, match="diverged"):
         verify(journal.load("2026-10-18"), journal, {})
+
+
+def test_volume_only_journal_recovers_after_interrupted_state_write_without_github(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import modal_qlib_cn_a10g as production
+
+    journal, _ = make_journal()
+    record = journal.prepare("2026-10-18", "volume-only", FILES, STATES)
+    for entry in STATES.values():
+        if entry.get("prior_sha256"):
+            pytest.fail("test requires a fresh prior")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(production, "VOL_ROOT", tmp_path)
+
+    def no_github(*_):
+        pytest.fail("Volume-only state completion must not access GitHub")
+
+    def interrupted():
+        raise OSError("lost Volume commit acknowledgement")
+
+    monkeypatch.setattr(production, "_github_existing_files", no_github)
+    monkeypatch.setattr(production, "vol", SimpleNamespace(commit=interrupted))
+    with pytest.raises(OSError, match="lost Volume commit"):
+        production._complete_journal_publication(record, journal, None)
+    assert journal.load("2026-10-18")["stage"] == "PREPARED"
+    monkeypatch.setattr(production, "vol", SimpleNamespace(commit=lambda: None))
+    production._complete_journal_publication(journal.load("2026-10-18"), journal, None)
+    updated = journal.load("2026-10-18")
+    assert updated["stage"] == "VOLUME_COMMITTED" and updated["github_commit"] is None
+    production._verify_committed_record(updated, journal, None)

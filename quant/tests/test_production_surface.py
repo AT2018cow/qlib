@@ -146,14 +146,17 @@ def test_forward_performance_panel_is_forward_only_from_current_inception():
 
 def test_pages_builds_forward_performance_artifact():
     workflow = (ROOT / ".github" / "workflows" / "website-deploy.yml").read_text()
-    assert "quant/code/ops/build_forward_performance.py" in workflow
-    assert "quant/code/ops/merge_forward_performance.py" in workflow
-    assert '--output "_site/signals/${market}_forward_performance.json"' in workflow
-    assert "test -s _site/signals/csi1000_forward_performance.json" in workflow
-    assert "quant/website/build_index.py" in workflow
-    assert '--legacy-output "_site/signals/available_dates${suffix}.json"' in workflow
-    assert 'test -s "_site/signals/available_dates${suffix}.json"' in workflow
-    assert 'test -s "_site/signals/available_dates_v2${suffix}.json"' in workflow
+    build = (ROOT / "quant/website/build_site.sh").read_text()
+    assert "workflow_dispatch:" in workflow and "  push:" not in workflow
+    assert "bash quant/website/build_site.sh _site" in workflow
+    assert "CLOUDFLARE_API_TOKEN" not in workflow and "deploy-pages" not in workflow
+    assert "quant/code/ops/build_forward_performance.py" in build
+    assert "quant/code/ops/merge_forward_performance.py" in build
+    assert 'test -s "$site/signals/${market}_forward_performance.json"' in build
+    assert "quant/website/build_index.py" in build
+    assert '--legacy-output "$site/signals/available_dates${suffix}.json"' in build
+    assert 'test -s "$site/signals/available_dates${suffix}.json"' in build
+    assert 'test -s "$site/signals/available_dates_v2${suffix}.json"' in build
 
 
 def test_missing_history_metadata_is_not_fabricated():
@@ -186,10 +189,10 @@ def test_pages_deployment_packages_stylesheet():
     A missing stylesheet makes both desktop tables and mobile cards visible
     and causes the browser to fall back to an unstyled white document.
     """
-    workflow = (ROOT / ".github" / "workflows" / "website-deploy.yml").read_text()
+    build = (ROOT / "quant/website/build_site.sh").read_text()
     assert (
         "cp quant/website/*.html quant/website/*.js quant/website/*.css "
-        "quant/website/*.svg quant/website/*.png quant/website/*.ico _site/" in workflow
+        'quant/website/*.svg quant/website/*.png quant/website/*.ico "$site/"' in build
     )
     for filename in (
         "index.html",
@@ -201,7 +204,8 @@ def test_pages_deployment_packages_stylesheet():
         "favicon.ico",
         "apple-touch-icon.png",
     ):
-        assert f"test -s _site/{filename}" in workflow
+        assert filename in build
+    assert 'test -s "$site/$asset"' in build
 
 
 def test_public_methodology_does_not_expose_internal_audit_identifiers():
@@ -299,9 +303,8 @@ def test_favicon_is_valid_svg_and_published_on_both_pages():
     assert count >= 3
     assert all(ico[6 + 16 * i] in (16, 32, 48) for i in range(count))
 
-    workflow = (ROOT / ".github" / "workflows" / "website-deploy.yml").read_text()
-    assert "website/*.png quant/website/*.ico _site/" in workflow
-    assert "test -s _site/favicon.svg" in workflow
+    build = (ROOT / "quant/website/build_site.sh").read_text()
+    assert 'website/*.png quant/website/*.ico "$site/"' in build
 
 
 def test_st_free_reference_return_is_explicit_not_certified():

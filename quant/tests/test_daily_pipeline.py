@@ -189,6 +189,64 @@ def test_postclose_cycle_uses_the_self_hosted_provider(tmp_path, monkeypatch):
     assert marker["usage_date"] == usage_date
 
 
+def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(tmp_path, monkeypatch):
+    import modal_qlib_cn_a10g as production
+
+    session, usage = _fixed_postclose(monkeypatch)
+    monkeypatch.setattr(production, "PAGES_DIRECT_ENABLED", True)
+    monkeypatch.setattr(production, "VOL_ROOT", tmp_path)
+    monkeypatch.setattr(production, "vol", SimpleNamespace(reload=lambda: None, commit=lambda: None))
+    monkeypatch.setattr(production, "public_volume", SimpleNamespace(reload=lambda: None))
+    monkeypatch.setattr(production.public_store, "check_next", lambda *_: None)
+    monkeypatch.setattr(production, "_seal_pages_inputs", lambda *_: {"digest": "f" * 64})
+    _committed_journal(tmp_path, usage)
+    stages = []
+
+    def provider(*args, **kwargs):
+        stages.append("provider")
+        return _provider_receipt(session)
+
+    def signals(*args, **kwargs):
+        stages.append("signals")
+        return {"status": "PUBLISHED"}
+
+    def website(*args, **kwargs):
+        stages.append("website")
+        return {"status": "PUBLISHED", "latest_date": session}
+
+    def upload(*args, signal_files_sha256, snapshot_sha256):
+        assert args == (session, usage, "a" * 64)
+        assert len(signal_files_sha256) == 64
+        assert snapshot_sha256 == "f" * 64
+        if "upload" not in stages:
+            stages.append("upload")
+            raise OSError("Pages upload failed")
+        stages.append("upload")
+        return {"status": "PUBLISHED", "deployment_id": "deploy", "release": {"commit": "c" * 40}}
+
+    monkeypatch.setattr(production, "ensure_overlay", SimpleNamespace(remote=provider))
+    monkeypatch.setattr(production, "_run_daily_signal_cycle", signals)
+    monkeypatch.setattr(production, "_update_website_returns", website)
+    monkeypatch.setattr(production, "publish_pages", SimpleNamespace(remote=upload))
+    with pytest.raises(OSError, match="Pages upload failed"):
+        production.daily_cron.local()
+    path = tmp_path / "postclose_status" / f"{usage}.json"
+    assert json.loads(path.read_text())["status"] == "DATA_READY"
+
+    def verify_data(marker, session_date, usage_date, *, verify_pages):
+        assert marker["status"] == "DATA_READY" and (session_date, usage_date) == (session, usage)
+        assert verify_pages is False
+        return True, "receipts verified"
+
+    monkeypatch.setattr(production, "_postclose_marker_valid", verify_data)
+    result = production.daily_cron.local()
+    assert stages == ["provider", "signals", "website", "upload", "upload"]
+    marker = json.loads(path.read_text())
+    assert marker == result["marker"]
+    assert marker["status"] == "COMPLETED"
+    assert marker["stages"]["pages"] == "SUCCEEDED"
+
+
 def test_evening_retry_skips_after_completed_marker(tmp_path, monkeypatch):
     import modal_qlib_cn_a10g as production
 
@@ -753,6 +811,34 @@ def test_postclose_marker_rejects_semantic_account_or_latest_mismatch(tmp_path, 
             "latest_date": "latest",
         }[field]
         assert expected in reason
+
+    monkeypatch.setattr(production, "modal", SimpleNamespace(Function=SimpleNamespace(from_name=from_name)))
+    monkeypatch.setattr(production, "PAGES_DIRECT_ENABLED", True)
+    files_sha256 = sha256_text(canonical_json(record["files"]))
+    marker["signal"]["files_sha256"] = files_sha256
+    frozen = {
+        "kind": "daily", "digest": "f" * 64, "source": marker["code_source_sha256"],
+        "provider_digest": "a" * 64,
+    }
+    marker["public_snapshot"] = frozen
+    public_files = {f"{market}_website_performance.json": f"{market}\n" for market in accounts}
+    status_result["markets"] = {
+        market: {"series_sha256": production.public_store.sha256(
+            public_files[f"{market}_website_performance.json"].encode()
+        )} for market in accounts
+    }
+    monkeypatch.setattr(production.public_store, "read_snapshot", lambda *a, **k: (frozen, public_files))
+    valid, reason = production._postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
+    assert not valid and "public Pages verification failed" in reason
+    checked = []
+    monkeypatch.setattr(production, "verify_publish_receipt", lambda *args: checked.append(args))
+    marker["pages"] = {"status": "PUBLISHED"}
+    valid, reason = production._postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
+    assert valid, reason
+    assert checked == [(marker["pages"], session_date, usage_date, "a" * 64, files_sha256, "f" * 64)]
+    marker["status"] = "DATA_READY"
+    valid, _ = production._postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
+    assert not valid
 
 
 def test_evening_retry_timeout_covers_queueing_plus_one_full_recovery():
