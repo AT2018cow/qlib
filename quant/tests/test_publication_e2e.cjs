@@ -1,10 +1,10 @@
-// End-to-end publication contract against the committed October artifacts.
+// End-to-end publication contract against frozen October and November samples.
 //
 // This test exists because component-level fixtures previously passed while the
 // real dashboard data was missing paper/metadata sidecars: every date then
 // rendered as "历史记录 / 校验信息不完整" with no data/fit dates, no rebalance
-// plan and a "待开始" performance panel. It loads the actual files shipped to
-// Pages and runs them through the same frontend contract functions.
+// plan and a "待开始" performance panel. It runs byte-identical samples of
+// previously published files through the production frontend contract functions.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,7 +12,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
-const signals = path.join(root, 'data', 'signals');
+const signals = path.join(__dirname, 'fixtures', 'publication', 'website');
 const source = fs.readFileSync(path.join(root, 'website', 'app.js'), 'utf8');
 
 function sliceBetween(startMarker, endMarker) {
@@ -79,7 +79,7 @@ test('pool metadata matches the frozen per-market production profiles', () => {
 });
 
 for (const market of MARKETS) {
-  test(`${market.key}: every published date has a passing dashboard contract`, () => {
+  test(`${market.key}: every frozen backfill date has a passing dashboard contract`, () => {
     const manifest = readJSON(path.join(signals, market.index));
     const manifestDates = new Set(manifest.dates);
     for (const date of EXPECTED_DATES) {

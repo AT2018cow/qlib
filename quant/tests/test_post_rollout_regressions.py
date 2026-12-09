@@ -179,7 +179,8 @@ def test_same_market_legacy_is_skipped_while_real_cross_market_is_rejected():
 def test_actual_frozen_pending_passes_audit_and_a_false_t_plus_one_is_rejected():
     from mvp_entry_review import evaluate_paper_artifact
 
-    paper = json.loads((ROOT / "quant/data/signals/2026-11-06_paper_portfolio.json").read_text())
+    fixture = ROOT / "quant/tests/fixtures/publication/website/2026-11-06_paper_portfolio.json"
+    paper = json.loads(fixture.read_text(encoding="utf-8"))
     calendar = paper["trading_calendar"]["dates"]
     result = evaluate_paper_artifact(paper, calendar)
     assert result["static_artifact_contract"] == "PASS_STATIC_ONLY"
@@ -346,11 +347,14 @@ def test_canonical_audit_rejects_wrong_account_before_comparing_unrelated_ledger
 def test_canonical_audit_auto_starts_at_live_segment_and_skips_backfill():
     from audit_paper_nav import reconcile
 
-    artifacts = [
-        json.loads(path.read_text()) for path in sorted((ROOT / "quant/data/signals").glob("*_paper_portfolio.json"))
+    fixtures = ROOT / "quant/tests/fixtures/publication"
+    paths = [
+        fixtures / "website/2026-11-02_paper_portfolio.json",
+        *sorted((fixtures / "paper_nav").glob("*/*_paper_portfolio.json")),
     ]
+    artifacts = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
     result = reconcile(artifacts, market="csi1000")
     assert result["start_date"] == "2026-11-03"
-    assert result["audited_reports"] >= 1
-    assert result["skipped_artifacts"]["backfill_research"] > 0
+    assert result["audited_reports"] == 2
+    assert result["skipped_artifacts"]["backfill_research"] == 1
     assert not any(issue["code"] == "UNREPORTED_POSITION_CHANGE" for issue in result["issues"])

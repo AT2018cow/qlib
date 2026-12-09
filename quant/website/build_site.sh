@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 site="${1:-_site}"
-signals="${2:-quant/data/signals}"
+signals="${2:-quant/tests/fixtures/publication/website}"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 

@@ -1,0 +1,88 @@
+{
+  "state_version": 2,
+  "market": "csi300",
+  "paper_lineage": "59b93929_top10_drop1_10d_canonical_1m",
+  "production_lineage": {
+    "candidate_id": "59b93929bff1e736228d31403a167781aff433d27da1870bcf9fe34e04b6bbb9",
+    "stage_a_rank": 1,
+    "topk": 10,
+    "nd": 1,
+    "label_horizon": 10,
+    "model_params": {
+      "learning_rate": 0.1,
+      "colsample_bytree": 0.8,
+      "lambda_l1": 10.0,
+      "lambda_l2": 400.0,
+      "max_depth": 6,
+      "num_leaves": 31,
+      "min_data_in_leaf": 100
+    },
+    "model_config_sha256": "b97bc44d1c02acb4d85c344d2d570e00ef9ff365228c8a9550fa45393859ae67",
+    "profile": "59b93929_top10_drop1_10d",
+    "contract_version": "csi1000_stage_b_forward_v1",
+    "stage_b_result_commit": "7a2676397b0f8e6f69c0bffc98d1764647f644ac",
+    "stage_b_snapshot_token": "51756897fc75230493194aef2e48815e4e9f3cc7426cc135f47bb8ba8e0d21e1",
+    "stage_b_result_path": "quant/data/round1_stage_ab/csi1000_stage_b/stage_b_full_51756897fc752304.json",
+    "lightgbm_num_threads": 20
+  },
+  "execution_st_policy": "ST_IGNORED_REFERENCE_ONLY",
+  "signal_data_date": "2026-10-26",
+  "usage_date": "2026-10-27",
+  "model_fit_asof": "2026-10-26",
+  "execution_report": null,
+  "pending_orders": {
+    "signal_date": "2026-10-26",
+    "execution_date": "2026-10-27",
+    "sell": [
+      "SZ002353"
+    ],
+    "buy": [
+      "SZ301308"
+    ]
+  },
+  "cash": 19691.87579458901,
+  "n_positions": 10,
+  "positions": {
+    "SH603986": {
+      "shares": 1184.2080684032462,
+      "last_price": 45.42789077758789
+    },
+    "SH688521": {
+      "shares": 73999.99820813541,
+      "last_price": 0.7591215968132019
+    },
+    "SZ002028": {
+      "shares": 1589.13722357437,
+      "last_price": 86.23921966552734
+    },
+    "SZ002384": {
+      "shares": 10092.304899104636,
+      "last_price": 11.018255233764648
+    },
+    "SZ300274": {
+      "shares": 4190.3114189011785,
+      "last_price": 19.542339324951172
+    },
+    "SZ300308": {
+      "shares": 329.5743767815415,
+      "last_price": 175.07431030273438
+    },
+    "SZ300502": {
+      "shares": 553.9926227725449,
+      "last_price": 128.66041564941406
+    },
+    "SZ300750": {
+      "shares": 5550.454305882684,
+      "last_price": 12.593646049499512
+    },
+    "SZ301165": {
+      "shares": 20105.66140924903,
+      "last_price": 3.853600025177002
+    },
+    "SZ301308": {
+      "shares": 29299.22071892945,
+      "last_price": 2.3354544639587402
+    }
+  },
+  "data_mode": "BACKFILL_RESEARCH"
+}

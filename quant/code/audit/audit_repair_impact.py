@@ -80,9 +80,12 @@ def report_initial_capital(path, report, root, archive_contracts):
     return initial_cash, [source for source, _ in declarations]
 
 
-def audit(root):
+def audit(root, *, signals):
     root = Path(root)
-    signals = root / "quant/data/signals"
+    signals = Path(signals)
+    paper_paths = sorted(signals.glob("2026-11-*_paper_portfolio*.json"))
+    if not paper_paths:
+        raise ValueError("provide the restored historical signal archive with November paper portfolios")
     inventory = {
         "paper_reports": 0,
         "paper_errors": [],
@@ -114,8 +117,8 @@ def audit(root):
             raise ValueError("unsupported archived account contract schema")
         archive_contracts = contract_doc["reports"]
         inputs[str(contract_path.relative_to(root))] = hashlib.sha256(contract_path.read_bytes()).hexdigest()
-    for path in sorted(signals.glob("2026-11-*_paper_portfolio*.json")):
-        inputs[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in paper_paths:
+        inputs[f"signal_archive/{path.name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
         artifact = json.loads(path.read_text())
         report = artifact.get("execution_report")
         if not report:
@@ -190,7 +193,7 @@ def audit(root):
         website = audit_website_series(signals, market)
         if website is not None:
             series, hashes = website
-            inputs.update({str((signals / name).relative_to(root)): sha for name, sha in hashes.items()})
+            inputs.update({f"signal_archive/{name}": sha for name, sha in hashes.items()})
             inventory["merged_live"][market] = {
                 "latest_date": series["latest_date"],
                 "cumulative_return": series["cumulative_return"],
@@ -230,9 +233,10 @@ def audit(root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--signals", type=Path, required=True, help="restored historical signal archive directory")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    result = audit(CODE.parents[1])
+    result = audit(CODE.parents[1], signals=args.signals)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(

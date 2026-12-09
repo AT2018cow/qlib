@@ -1,6 +1,6 @@
 # `quant/` — A股 CSI300/500/1000 量化选股与模拟组合系统
 
-本目录集中存放我们自己的全部量化研发代码、策略文档、历史回测数据库、每日线上信号以及前端网站源码，与上层 Microsoft Qlib 框架本体文件（`qlib/`, `docs/`, `scripts/`, `tests/`, `examples/`）彻底分离。
+本目录集中存放量化研发代码、策略文档、历史回测数据和网站源码。三市场每日榜单与模拟收益保存在 Modal 发布 Volume，由 Modal 上传 Cloudflare Pages。旧 Git 发布副本、冻结样本和离线入口见[归档清单](docs/01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)。
 
 ---
 
@@ -34,14 +34,16 @@ quant/
 │   ├── 08-current-window-backtest/       #   近期窗口与策略重选研究
 │   └── 09-data-source/                   #   行情来源与 lineage
 │
-├── data/                                  # 【3. 历史回测数据库与线上信号区】主要目录如下
+├── data/                                  # 【3. 历史回测数据库与发布归档】主要目录如下
 │   ├── README.md                          #   数据字典与 Python 读取示例
 │   ├── strategy_catalog/                  #   ★ 统一策略主数据库 (132套策略总表 CSV/JSON、5相位表、21个月逐月收益表、424天日频净值矩阵 Parquet)
 │   ├── round2_layered_search/             #   ★ 第二轮 P0~L4 全套回测账本归档 (含 264 套 L1 账本 + 20 套 L4 五相位终审账本)
 │   ├── round1_stage_ab/                   #   第一轮 Stage-A / Stage-B 原始结果与策略选择基准证据
 │   ├── round1_audit_evidence/             #   第一轮 F1~F6 独立审计证据与 56 套修正重跑账本
 │   ├── pre_tuner_experiments/             #   早期调仓频率、相位归因、卫星池实验数据
-│   └── signals/                           #   线上三市场 canonical 信号（CSI300 Top10/Drop1、CSI500 Top20/Drop2、CSI1000 Top10/Drop1；每日 12 个文件）
+│   ├── signals/                           #   切换前的 Git 发布副本（待清理）
+│   ├── website_simulation/                #   切换前的网站模拟产物副本（待清理）
+│   └── publication_archive/               #   旧发布文件的归档清单
 │
 ├── website/                               # 【4. 前端静态站点源码】Cloudflare Pages 每日信号与模拟组合看板（GitHub Pages 暂停）
 └── tests/                                 # 【5. 自动化测试集】量化生产、执行、搜索与前端的单元/回归测试

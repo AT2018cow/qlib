@@ -14,6 +14,7 @@ dist/
 *.pkl
 *.hd5
 *.csv
+!quant/tests/fixtures/publication/website/*.csv
 
 # 实验结果与信号数据（随仓库跟踪）
 !quant/data/**

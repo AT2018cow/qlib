@@ -1,13 +1,17 @@
 # `quant/docs/` — 研发与生产文档总索引
 
-> **当前状态（2026-11-20）**
+**生产发布状态（2026-12-09）**
+
+正式榜单和模拟收益归档到 Modal Volume，由 Modal 构建站点并上传 Cloudflare Pages。Daily v3 已部署，首轮自然运行待验收。部署记录和验收范围见[生产调度说明](01-foundation-and-fixes/06-cron-setup.md)。旧 Git 副本暂留，逐文件去向和离线复现入口见[发布归档清单](01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)。
+
+> **历史生产记录（2026-11-20）**
 >
 > - 生产 `qlib-prod-daily` / `qlib-prod-website` 均为 v30（部署提交 `10f297641`）。`quant-v1.5.1` 对应的首轮自然周期已于 11 月 20 日盘前验收通过，实际调样生效日仍待验证。生产使用唯一自建 overlay archive，研究默认仍使用独立的 chenditc lineage。[v30 发布核对](07-code-review/2026-11-19-quant-v1.5.1-release-readiness.md)
 > - 已部署 18:00 `daily_cron`、23:00 `daily_postclose_check`、23:15 `daily_evening_retry`、下一交易日 07:00 `daily_readonly_check`；Website App 无 cron。
 > - 已部署 Provider 2 CPU / 8 GiB、独立 Website incremental 4 CPU / 12 GiB；full/smoke/retrain 8/16、Signal 8/16。配置回读不等于自然运行或峰值资源验收。
 > - v29 已通过 11/16–17 自动恢复与盘前复核，以及 11/17–18 完整自然周期。`quant-v1.5.0` 指向 `d0fdb6d47`，是 v30 的配对回滚目标。严格空缓存恢复、真实到期重训和失败邮件实际送达仍待独立验证。[v29 发布核对](07-code-review/2026-11-18-quant-v1.5.0-release-readiness.md)
 > - 网站历史 ST：离线日期化核验能力保留；每日生产不再把历史 ST 作为硬依赖，网站明确标为因果模拟参考。见[ST 核实与选择性简化](07-code-review/2026-11-12-website-st-history-verification.md)。
-> - 当前费用基线：11/13 普通增量日实际为 `$0.18716212`，规划区间 `$0.18–0.30`；Website FULL 日 `$0.30–0.42`、三市场重训日 `$1.40–1.60`。严格空 `ingest_cache/` 与重训日仍待实测。见[生产费用基线](07-code-review/2026-11-13-production-modal-cost-estimate.md)。
+> - 当期费用基线：11/13 普通增量日实际为 `$0.18716212`，规划区间 `$0.18–0.30`；Website FULL 日 `$0.30–0.42`、三市场重训日 `$1.40–1.60`。严格空 `ingest_cache/` 与重训日仍待实测。见[生产费用基线](07-code-review/2026-11-13-production-modal-cost-estimate.md)。
 > - 安全加固：见 [`2026-11-10-security-hardening.md`](07-code-review/2026-11-10-security-hardening.md)。
 > - 下文旧条目保留为历史记录；其中 v37/v12、06:00/07:30/09:00、11/06 数据、USD budget guard 等描述不再代表当前生产。
 

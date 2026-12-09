@@ -1,6 +1,6 @@
 # `quant/data/` — 策略回测数据库与线上信号归档字典
 
-本目录集中存放我们自己的全部策略实验数据、日频回测账本（`fixed_report.parquet`）、统一策略排行榜以及线上每日发布的信号文件，与 Qlib 框架自身文件彻底隔离。
+本目录存放策略实验数据、日频回测账本（`fixed_report.parquet`）、统一策略排行榜及切换前的历史信号。生产日更从 Modal 的发布 Volume 直接上传 Cloudflare Pages。
 
 **2026-11-06 执行规则证据范围：** `strategy_catalog/`、`round1_stage_ab/`、`round1_audit_evidence/`、`round2_layered_search/`、`pre_tuner_experiments/`、`csi300_csi500_research/` 和 `current_window_backtest/` 中的旧指标默认标记为 `LEGACY_EXECUTION_CONTRACT_NOT_REPLAYED`。它们保留各自生成时的成交与数量规则，不能解释为全部已经使用当前板块数量规则重新成交回放。算术重算不等于成交重放；当前有效证据与例外见[执行规则状态清单](execution_evidence_status.json)及[复核记录](../docs/07-code-review/2026-11-06-post-rollout-review-resolution.md)。
 
@@ -29,10 +29,14 @@ quant/data/
 ├── round1_audit_evidence/                 # 第一轮独立审计证据 (含 28 模型 × 2 相位 = 56 套 Stage-B F1 修正重跑账本)
 ├── pre_tuner_experiments/                 # 早期调仓频率、重训相位归因、科创/创业板卫星池摸底数据
 ├── current_window_backtest/               # 2026-10-16 ~ 10-29 三市场候选策略同期回测（研究记录，非生产切换）
-└── signals/                               # 线上每日自动发布的 CSI1000 信号四件套 (CSV + Chart + PaperPortfolio + Metadata)
+├── signals/                               # 旧 GitHub 发布副本（待清理）
+├── website_simulation/                    # 旧网站模拟产物副本（待清理）
+└── publication_archive/                   # 切换前文件的 SHA-256、归档去向和冻结样本路径
 ```
 
-### `signals/` 收益文件语义（2026-11-06 起）
+### 历史发布快照的收益文件语义（2026-11-06 起）
+
+归档提取、冻结样本及旧文件的清理范围见[发布归档与清理清单](../docs/01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)。
 
 - `csi*_website_performance.json`：**2026-10-08 开盘、每市场 100 万现金**的独立网站模拟账户；使用当前 profile 的因果重建，未核实逐日历史 ST、官方除权参考价和开盘集合竞价流动性。
 - `csi*_forward_performance.json`、`csi*_backfill_performance.json`：该网站模拟账户的**兼容别名**，内容与 `*_website_performance.json` 相同；**不再表示** canonical live-paper 前向曲线或旧 BACKFILL prefix。

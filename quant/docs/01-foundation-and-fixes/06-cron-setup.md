@@ -1,6 +1,6 @@
 # 每日信号自动运行（当前生产说明）
 
-> 2026-11-12 核对：两个生产 App 均为 v26；调度为 T 日 18:00 主跑、23:00 只读检查、23:15 排队恢复，下一交易日 U 的 07:00 只读检查。配置已读回，v26 自然调度运行和邮件送达尚待验收。详见[生产状态记录](../07-code-review/2026-11-12-production-deployment-status.md)。
+> 2026-12-09 已核对 `qlib-prod-daily` v3（`6f4335fc0`）的部署。该版本为名称表更新设置了总超时，首轮自然周期待验收。11 月的部署证据见 [v26 历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
 > 生产已切换为 CSI300 / CSI500 / CSI1000 三市场、每市场独立 100 万账户、分市场 TopK/DropN。
 > ChiNext 日更与网页展示继续暂停。部署凭据与私有 workspace 信息不写入公开仓库。
 > 安全边界与凭证加固见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`。
@@ -13,8 +13,8 @@ T 18:00（北京时间）
   → 分别运行 CSI300 / CSI500 / CSI1000 的冻结 profile
   → 要求数据日 T 相对最近完成交易日的 lag = 0
   → 生成下一交易日 U 的各市场 TopK ranking / chart / paper artifact
-  → journal 冻结 payloads，推送仓库，提交三市场 paper state
-  → 发布 T 日 NAV 并触发静态网站更新
+  → journal 冻结 payloads，提交三市场 paper state
+  → 归档榜单和 T 日 NAV 快照，由 Modal 上传 Cloudflare Pages
 
 T 23:00 `daily_postclose_check`：只读核对 T/U receipt 和状态，失败时报错并依平台配置告警
 T 23:15 `daily_evening_retry`：需要恢复时只转发至同一 daily_cron，已有主跑则排队
@@ -101,9 +101,15 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 
 在 Modal 工作区之外保留基线备份和后续日快照。运行后可用 `modal volume get` 将 `/days` 下载到新的日期化本机备份目录。保留 `baseline.json` 和快照 JSON 原字节，在恢复前核对摘要及交易日链。不把 Cloudflare 的部署记录当历史归档。
 
+旧目录的逐文件去向、冻结样本和离线入口见[发布归档与清理清单](07-publication-archive-inventory-20261209.md)。
+
 #### 2026-12-08 预览验证记录
 
 - 从 Git 提交 `2cbeecc77535bf004e5a015f1e94a13f110b1eeb` 导入 T=2026-12-07、U=2026-12-08 的基线。重新下载独立 Volume 迁移压缩包，逐一比对 794 个路径的 SHA-256。本机另存压缩包与清单。
 - 隔离预览使用固定快照 `85786b52c040bf8efe073822eef113f4d74ee029c63c417156ad54dfa61a789c`，每市场 44 个日期。公网逐文件验证 15 个榜单/收益文件、六个 v1/v2 日期索引，另抽查六个历史榜单并确认 CSS 和 JS 字节。预览未改动正式别名。Chromium 交互检查因本机缺少系统库未运行，不能作为浏览器验收证据。
 - 使用相同预览产物一次性补发正式 Pages，独立回读 21 个发布文件及三市场历史样本。此次没有部署 App 或修改 cron。12 月 8 日 07:00 的旧版自然巡检返回 `OK`，三市场账户合同和 Provider 摘要与已导入基线吻合。
 - 本次切换不移除 Git 旧数据。继续沿用相同的 Provider、策略、账户合同与网站续算身份。App 部署成功及首次新链路自然运行分开验收。
+
+#### 2026-12-09 部署后验收
+
+Git 旧副本清理前，核对 12 月 9 日 18:00 的自然主跑、23:00 巡检和 23:15 恢复判断，以及 12 月 10 日 07:00 盘前巡检。主跑已完成时，23:15 应跳过恢复。对照当日三市场榜单、收益、Modal 快照和 Pages 回执，确认公网版本一致，再按归档清单清理 Git 中的旧副本。

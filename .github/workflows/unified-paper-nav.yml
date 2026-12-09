@@ -28,6 +28,7 @@ permissions:
   contents: read
 
 env:
+  PRE_SETTLEMENT_FIXTURE: quant/tests/fixtures/publication/paper_nav/pre_settlement
   PYTHONPATH: ".:quant:quant/code:quant/code/production:quant/code/execution:quant/code/research/stage_ab:quant/code/research/layered_search:quant/code/research/pre_tuner:quant/code/audit:quant/code/ops:quant/website"
 
 jobs:
@@ -49,11 +50,11 @@ jobs:
         run: python -m pytest -q quant/tests/test_paper_accounting_replay.py quant/tests/test_paper_portfolio.py quant/tests/test_forward_performance.py quant/tests/test_forward_nav_acceptance.py
       - name: Build public forward series without future data
         run: |
-          python quant/code/ops/build_forward_performance.py --signals quant/data/signals --output /tmp/forward.json
-          python -c 'import json; x=json.load(open("/tmp/forward.json")); assert x["start_date"]=="2026-10-12"; assert x["status"] in ("awaiting_first_valuation","active")'
+          python quant/code/ops/build_forward_performance.py --signals "$PRE_SETTLEMENT_FIXTURE" --output /tmp/forward.json
+          python -c 'import json; x=json.load(open("/tmp/forward.json")); assert x["start_date"]=="2026-10-12"; assert x["status"]=="awaiting_first_valuation"'
       - name: Read-only acceptance before first real post-start settlement
         run: |
-          python quant/code/ops/accept_forward_nav.py --signals quant/data/signals --forward /tmp/forward.json --output /tmp/nav-acceptance.json
+          python quant/code/ops/accept_forward_nav.py --signals "$PRE_SETTLEMENT_FIXTURE" --forward /tmp/forward.json --output /tmp/nav-acceptance.json
           python -c 'import json; v=json.load(open("/tmp/nav-acceptance.json")); assert v["status"] == "NOT_STARTED", v'
       - name: CI evidence scope
         run: |

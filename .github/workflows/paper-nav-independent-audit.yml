@@ -14,6 +14,7 @@ permissions:
   contents: read
 
 env:
+  PAPER_FIXTURES: quant/tests/fixtures/publication/paper_nav
   PYTHONPATH: ".:quant:quant/code:quant/code/production:quant/code/execution:quant/code/research/stage_ab:quant/code/research/layered_search:quant/code/research/pre_tuner:quant/code/audit:quant/code/ops:quant/website"
 
 jobs:
@@ -28,22 +29,19 @@ jobs:
         run: python -m pip install --disable-pip-version-check pytest
       - name: Unit test independent Decimal ledger
         run: python -m pytest -q quant/tests/test_paper_nav_independent_audit.py
-      - name: Generate public forward JSON from checked-in artifacts (temp only)
+      - name: Independently reconcile the two frozen live-paper settlements
         run: |
-          mkdir -p artifacts/paper-nav-audit
-          python quant/code/ops/build_forward_performance.py \
-            --signals quant/data/signals \
-            --output artifacts/paper-nav-audit/forward.json
-      - name: Independently reconcile checked-in paper artifacts
-        run: |
+          mkdir -p artifacts/paper-nav-audit/inputs
+          cp "$PAPER_FIXTURES"/{pre_settlement,settled}/*_paper_portfolio.json artifacts/paper-nav-audit/inputs/
           python quant/code/ops/audit_paper_nav.py \
-            --signals quant/data/signals \
-            --forward artifacts/paper-nav-audit/forward.json \
+            --signals artifacts/paper-nav-audit/inputs \
+            --start 2026-11-03 \
             --output artifacts/paper-nav-audit/nav-audit.json
           python - <<'PY'
           import json, os
           from pathlib import Path
           row = json.loads(Path("artifacts/paper-nav-audit/nav-audit.json").read_text())
+          assert row["status"] == "PARTIAL_NOT_CERTIFIED" and row["audited_reports"] == 2 and not row["issues"], row
           summary = (f"### Independent paper NAV audit\n"
                      f"Status: **{row['status']}**; execution reports: **{row['audited_reports']}**; "
                      f"issues: **{len(row['issues'])}**.\n\n"

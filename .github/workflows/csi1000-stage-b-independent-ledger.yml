@@ -54,10 +54,10 @@ jobs:
         run: python -m unittest discover -s quant/tests -p "test_verify_stage_b_fixed_ledger.py" -v
       - name: Run full-quote-inventory and paper readiness negative controls
         run: python -m unittest discover -s quant/tests -p "test_stage_b_mvp_closeout.py" -v
-      - name: Check current committed paper artifact identity (NOT live deployment)
+      - name: Check frozen 2026-10-16 paper artifact identity
         run: |
           python quant/code/audit/mvp_entry_review.py \
-            --paper-artifact quant/data/signals/2026-10-16_paper_portfolio.json \
+            --paper-artifact quant/tests/fixtures/publication/website/2026-10-16_paper_portfolio.json \
             --output /tmp/csi1000-mvp-static-gate-ci.json
           python -c 'import json; r=json.load(open("/tmp/csi1000-mvp-static-gate-ci.json")); assert r["static_artifact_contract"] == "PASS_STATIC_ONLY"; assert r["mvp_activation_approved"] is False'
       - name: Declare CI limitations

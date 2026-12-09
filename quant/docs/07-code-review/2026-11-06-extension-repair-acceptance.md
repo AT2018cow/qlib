@@ -59,10 +59,13 @@
 .venv/bin/python -m pytest -q quant/tests
 node --test quant/tests/*.cjs
 .venv/bin/python quant/code/audit/review_extension_boundaries_20261106.py
-.venv/bin/python quant/code/audit/audit_repair_impact.py --output /tmp/quant-repair-impact.json
+.venv/bin/python quant/code/audit/audit_repair_impact.py \
+  --signals "$RESTORED_SIGNALS_DIR" --output /tmp/quant-repair-impact.json
 ```
 
 [修复后探针输出](2026-11-06-after-repair-probe-results.json)与[原始探针输出](2026-11-06-boundary-probe-results.json)分开保留。原报告中的探针数值属于修复前事实，不随修复重写。
+
+`RESTORED_SIGNALS_DIR` 使用与报告输入 SHA 一致的历史信号目录。[归档提取命令](../01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)可用于从对应历史提交恢复。当前冻结测试样本覆盖范围较小。
 
 ### 有限容量回放
 

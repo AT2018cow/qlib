@@ -1,7 +1,7 @@
 # 网站交接文档（当前状态）
 
-> 2026-11-12 更新：网站支持 **CSI300 / CSI500 / CSI1000 三市场**；每市场独立 100 万模拟账户，分市场 TopK/DropN。
-> 已部署的两个生产 App 均为 v26：T 日 18:00 主跑，用 T 数据更新 T NAV、到期重训并发布下一交易日 U 榜单；23:00 只读预警、23:15 同一入口幂等恢复、U 日 07:00 最终只读核验。部署证据和未完成的自然调度验收见[生产状态记录](../07-code-review/2026-11-12-production-deployment-status.md)。公网为 Cloudflare Pages，GitHub Pages 暂停。
+> 网站支持 **CSI300 / CSI500 / CSI1000 三市场**，每市场独立 100 万模拟账户，分市场 TopK/DropN。
+> T 日 18:00 主跑，用 T 数据更新 T NAV、到期重训并发布下一交易日 U 榜单。23:00 只读预警、23:15 同一入口幂等恢复、U 日 07:00 最终只读核验。公网为 Cloudflare Pages。[当前生产调度](../01-foundation-and-fixes/06-cron-setup.md)
 > 旧的 `23-web-ui-handoff-20261008.md` 只作历史背景；当前以本文件、`AGENTS.md` 和 `quant/website/methodology.html` 为准。
 
 ## 当前公开页面
@@ -20,9 +20,9 @@
 
 ## 数据与发布链路
 
-- 公开信号：`quant/data/signals/`（CSV、chart、paper、metadata、forward/backfill JSON、日期索引）；
-- 旧 100M 数据：`quant/data/signals/archive/legacy_100m_2026-10/`，不进入公开索引；
-- Cloudflare Pages workflow：`.github/workflows/website-deploy.yml`，在 `quant/data/signals/**` 或 `quant/website/**` 变化时构建并部署；GitHub Pages 暂停；
+- 正式榜单、收益和日期索引从 Modal 的公开发布 Volume 构建，上传 Cloudflare Pages。浏览器从站点自己的 `/signals/` 读取。
+- 旧 100M 账户保存在历史归档，和当前公开索引分开。冻结样本及原始档案可通过[旧产物清单](../01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)定位。
+- 离线构建和回归用 `quant/tests/fixtures/publication/website/`。`.github/workflows/website-deploy.yml` 仅生成可下载的离线测试站点。
 - 构建必须把 HTML、JS、CSS、图标、`_headers` 和 signals 一起复制到 `_site`，并在上传前检查关键文件存在；
 - 网站安全头（CSP/HSTS/X-Frame/Permissions-Policy）由 `quant/website/_headers` 提供；详见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`；
 - 当前 schema v3 的 website performance 是独立连续账户；构建脚本验证后直接用于 forward/backfill 派生文件，不再把它拼接到旧 scheduled paper ledger。旧 schema 的合并路径只保留兼容用途。

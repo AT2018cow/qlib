@@ -12,7 +12,7 @@ Usage (operator / CI-with-artifact):
 
 The archive is skipped when the env var is unset.  The pin below is the
 ``provider_identity.archive_sha256`` recorded in
-``quant/data/signals/2026-10-16_mvp_metadata.json``; update it only when a new
+``quant/tests/fixtures/publication/website/2026-10-16_mvp_metadata.json``; update it only when a new
 package hash is accepted into production (and record the new provenance).
 """
 
