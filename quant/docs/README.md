@@ -2,7 +2,7 @@
 
 **生产发布状态（2026-12-09）**
 
-正式榜单和模拟收益归档到 Modal Volume，由 Modal 构建站点并上传 Cloudflare Pages。Daily v3 已部署，首轮自然运行待验收。部署记录和验收范围见[生产调度说明](01-foundation-and-fixes/06-cron-setup.md)。旧 Git 副本暂留，逐文件去向和离线复现入口见[发布归档清单](01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)。
+正式榜单和模拟收益归档到 Modal Volume，由 Modal 构建站点并上传 Cloudflare Pages。Daily v3 的首轮自然周期于 12 月 10 日通过验收。旧发布副本已从当前分支移除。[生产调度与验收](01-foundation-and-fixes/06-cron-setup.md) · [归档清单与离线复现](01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)
 
 > **历史生产记录（2026-11-20）**
 >

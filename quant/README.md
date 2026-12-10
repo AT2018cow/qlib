@@ -41,8 +41,6 @@ quant/
 │   ├── round1_stage_ab/                   #   第一轮 Stage-A / Stage-B 原始结果与策略选择基准证据
 │   ├── round1_audit_evidence/             #   第一轮 F1~F6 独立审计证据与 56 套修正重跑账本
 │   ├── pre_tuner_experiments/             #   早期调仓频率、相位归因、卫星池实验数据
-│   ├── signals/                           #   切换前的 Git 发布副本（待清理）
-│   ├── website_simulation/                #   切换前的网站模拟产物副本（待清理）
 │   └── publication_archive/               #   旧发布文件的归档清单
 │
 ├── website/                               # 【4. 前端静态站点源码】Cloudflare Pages 每日信号与模拟组合看板（GitHub Pages 暂停）

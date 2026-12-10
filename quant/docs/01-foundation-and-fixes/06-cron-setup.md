@@ -1,6 +1,6 @@
 # 每日信号自动运行（当前生产说明）
 
-> 2026-12-09 已核对 `qlib-prod-daily` v3（`6f4335fc0`）的部署。该版本为名称表更新设置了总超时，首轮自然周期待验收。11 月的部署证据见 [v26 历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
+> `qlib-prod-daily` v3（`6f4335fc0`）于 2026-12-09 部署，为名称表更新设置了总超时。首轮自然周期于 12 月 10 日通过验收。11 月的部署证据见 [v26 历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
 > 生产已切换为 CSI300 / CSI500 / CSI1000 三市场、每市场独立 100 万账户、分市场 TopK/DropN。
 > ChiNext 日更与网页展示继续暂停。部署凭据与私有 workspace 信息不写入公开仓库。
 > 安全边界与凭证加固见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`。
@@ -112,4 +112,4 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 
 #### 2026-12-09 部署后验收
 
-Git 旧副本清理前，核对 12 月 9 日 18:00 的自然主跑、23:00 巡检和 23:15 恢复判断，以及 12 月 10 日 07:00 盘前巡检。主跑已完成时，23:15 应跳过恢复。对照当日三市场榜单、收益、Modal 快照和 Pages 回执，确认公网版本一致，再按归档清单清理 Git 中的旧副本。
+12 月 9 日 18:00 自然主跑于 18:21:30 写入 `COMPLETED` 回执，完成当日估值和 12 月 10 日榜单发布。23:00 巡检返回 `OK`，23:15 返回 `ALREADY_COMPLETED` 并跳过补跑，12 月 10 日 07:00 巡检返回 `OK`。公开 Volume 快照、前序摘要、Pages 回执以及公网 15 个三市场榜单和收益文件、6 个日期索引均核对一致。信号已提交到 Volume，发布回执中的 GitHub 提交字段为空。验收通过后按清单移除了当前分支上的旧发布副本。
