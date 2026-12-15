@@ -75,6 +75,7 @@ class Membership:
     source_url: str = ""
     weights_source_url: str | None = None
     fetched_at_utc: str | None = None
+    weights_fetched_at_utc: str | None = None
 
 
 @dataclass(frozen=True)

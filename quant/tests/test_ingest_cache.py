@@ -19,6 +19,15 @@ def make_batch(symbol: str, date: str = "2026-11-10", close: float = 10.0) -> Fe
     return batch
 
 
+def test_sina_recovered_symbol_clears_only_its_previous_error(tmp_path):
+    cache = IngestCache(tmp_path, "2026-11-10")
+    batch = make_batch("SH600000")
+    batch.errors.update({"SZ000001": "timeout", "SZ000002": "empty"})
+    cache.append_sina(batch, batch_index=1)
+    cache.append_sina(make_batch("SZ000001"), batch_index=2)
+    assert cache.load_sina().batch.errors == {"SZ000002": "empty"}
+
+
 def test_sina_batches_resume_and_later_rows_win(tmp_path):
     cache = IngestCache(tmp_path, "2026-11-10")
     cache.prepare_request(["2026-11-10"], "2026-11-09", "2026-11-10", ["SH600000", "SZ000001"])

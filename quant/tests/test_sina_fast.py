@@ -265,6 +265,30 @@ def _response(status, text="ok", headers=None):
     return response
 
 
+@pytest.mark.parametrize("status,hint,attempts", [(403, None, 1), (429, "200", 1), (429, "3", 2)])
+def test_symbol_retry_cannot_restart_denied_request(monkeypatch, status, hint, attempts):
+    from data_ingest.sina import SinaError, SinaSource, _http_text
+
+    calls, sleeps = [], []
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            return _response(status, headers={"Retry-After": hint})
+
+    def fast(*args):
+        return _http_text(
+            "https://example.test", timeouts=(1, 2), retries=2, backoff=1, session=Session(), sleep_fn=sleeps.append
+        )
+
+    source = SinaSource(retries=3, prefer_fast=True)
+    monkeypatch.setattr(source, "_fast_pair", fast)
+    with pytest.raises(SinaError, match=str(status)):
+        source._fetch_pair_one("SH600000", "2026-12-14", "2026-12-15")
+    assert len(calls) == attempts
+    assert sleeps == ([3] if attempts == 2 else [])
+
+
 def test_http_text_honors_retry_after_and_records_metrics():
     from data_ingest.sina import NetworkMetrics, _http_text
 
@@ -325,6 +349,50 @@ def test_http_text_uses_full_jitter_within_bounded_backoff():
     host = metrics.summary()["hosts"]["example.test"]
     assert host["status_codes"] == {"503": 2}
     assert host["retries"] == 2
+
+
+def test_shared_cooldown_cannot_issue_requests_past_batch_deadline(monkeypatch):
+    import data_ingest.sina as sina
+
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            return _response(429, headers={"Retry-After": "10"})
+
+    monkeypatch.setattr(sina, "_fast_available", lambda: True)
+    monkeypatch.setattr(sina, "_akshare_urls", lambda: ("hist-{}", "factor-{}"))
+    monkeypatch.setattr(sina, "_thread_session", lambda size: Session())
+    source = SinaSource(workers=1, retries=1, request_retries=1, batch_deadline=1)
+    source.bucket._sleep_fn = lambda delay: pytest.fail("cannot wait past deadline")
+    batch = source.fetch_pair(["SH600000", "SH600001"], "2026-12-14", "2026-12-15")
+    assert calls == ["hist-sh600000"]
+    assert "429" in batch.errors["SH600000"]
+    assert "remaining batch budget" in batch.errors["SH600001"]
+
+
+def test_rate_limit_defers_other_symbols_without_burst():
+    from data_ingest.sina import SinaError, _TokenBucket, _http_text
+
+    clock = 0.0
+
+    def advance(delay):
+        nonlocal clock
+        clock += delay
+
+    bucket = _TokenBucket(8, now_fn=lambda: clock, sleep_fn=advance)
+
+    class Session:
+        def get(self, url, **kwargs):
+            return _response(429, headers={"Retry-After": "7"})
+
+    with pytest.raises(SinaError, match="429"):
+        _http_text("https://example.test", timeouts=(1, 2), retries=1, backoff=1, session=Session(), bucket=bucket)
+    bucket.acquire()
+    assert clock == 7
+    bucket.acquire()
+    assert clock == 7.125
 
 
 def test_token_bucket_is_capped_at_eight_per_second_and_waits():

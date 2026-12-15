@@ -4090,11 +4090,14 @@ def _current_st_risk_snapshot(instruments: list[str]) -> dict:
 
     failures: dict[str, dict[str, str]] = {}
     for source_name, fetcher in sources:
+        if failures:
+            print(f"[risk] ST switching to backup source={source_name}", flush=True)
         for attempt in (1, 2):
             try:
                 codes = fetcher()
                 st_codes = set(codes)
                 matches = sorted(inst for inst in wanted if inst[2:] in st_codes)
+                print(f"[risk] ST verified source={source_name} codes={len(codes)} matches={len(matches)}", flush=True)
                 return {
                     "status": "SOURCE_SNAPSHOT_AVAILABLE",
                     "source": source_name,

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import time
+from datetime import date
 from io import BytesIO
 from typing import Callable
 
 import pandas as pd
 import requests
 
+from data_ingest.cache import IngestCache
+from data_ingest.http_retry import permanent_client_error, retry_after_seconds
 from data_ingest.manifest import sha256_bytes
 from data_ingest.model import Membership
 from data_ingest.symbols import normalize_code
@@ -33,18 +36,24 @@ def _default_fetch(url: str) -> bytes:
     timeout aborts the whole overlay build, so retry with a longer read
     timeout before failing closed.
     """
-    last_error: Exception | None = None
-    for attempt in range(3):
+    name = url.rsplit("/", 1)[-1]
+    for attempt in range(1, 4):
+        print(f"[csindex] fetching {name} attempt={attempt}/3", flush=True)
         try:
             response = requests.get(url, timeout=(10, 120))
             response.raise_for_status()
             return response.content
         except requests.RequestException as exc:
-            last_error = exc
-            if attempt < 2:
-                time.sleep(5 * (attempt + 1))
-    assert last_error is not None
-    raise last_error
+            response = exc.response
+            status = response.status_code if response is not None else None
+            hint = retry_after_seconds(response.headers.get("Retry-After")) if response is not None else None
+            reason = f"HTTP {status}" if status else type(exc).__name__
+            if attempt == 3 or permanent_client_error(status) or (hint is not None and hint > 60):
+                print(f"[csindex] {name} {reason}; no further retry", flush=True)
+                raise
+            delay = max(5 * attempt, hint or 0)
+            print(f"[csindex] {name} {reason}; retry in {delay:g}s", flush=True)
+            time.sleep(delay)
 
 
 def _as_date(value) -> str:
@@ -77,10 +86,26 @@ def _parse_cons(content: bytes) -> tuple[str, list[str]]:
     return dates[0], members
 
 
-def _parse_weights(content: bytes) -> str:
+def _parse_weights(content: bytes, symbol: str, expected: int) -> str:
     frame = pd.read_excel(BytesIO(content))
-    if frame.shape[1] < 6:
+    if frame.shape[1] < 10:
         raise CSIndexError(f"weight file has too few columns: {frame.shape[1]}")
+    if len(frame) != expected:
+        raise CSIndexError(f"weight file expected {expected} rows, got {len(frame)}")
+
+    def digits(value):
+        text = str(value).strip().removesuffix(".0")
+        if not text.isdigit() or not 1 <= len(text) <= 6 or int(text) == 0:
+            raise CSIndexError(f"invalid weight file code: {value!r}")
+        return text.zfill(6)
+
+    if any(digits(value) != symbol for value in frame.iloc[:, 1]):
+        raise CSIndexError(f"weight file index mismatch: expected {symbol}")
+    if len({normalize_code(digits(value)) for value in frame.iloc[:, 4]}) != expected:
+        raise CSIndexError("duplicate weight file constituents")
+    weights = pd.to_numeric(frame.iloc[:, 9], errors="coerce")
+    if weights.isna().any() or not weights.between(0, 100).all() or not weights.sum() > 0:
+        raise CSIndexError("invalid weight values")
     dates = sorted({_as_date(value) for value in frame.iloc[:, 0].tolist()})
     if len(dates) != 1:
         raise CSIndexError(f"weight file must contain one date, got {dates[:5]}")
@@ -92,23 +117,59 @@ def fetch_membership(
     *,
     fetch: Callable[[str], bytes] | None = None,
     require_weights: bool = True,
+    cache: IngestCache | None = None,
 ) -> Membership:
     """Fetch one official index snapshot and its content hashes."""
     if market not in MARKETS:
         raise CSIndexError(f"unsupported market: {market}")
     symbol, expected = MARKETS[market]
     fetcher = fetch or _default_fetch
+
+    def download(url, *, weights=False):
+        name = url.rsplit("/", 1)[-1]
+        started = time.monotonic()
+        checkpoint = cache.load_csindex_file(url) if cache is not None else None
+
+        def parse(content):
+            if weights:
+                asof, codes = _parse_weights(content, symbol, expected), []
+            else:
+                asof, codes = _parse_cons(content)
+                if len(codes) != expected:
+                    raise CSIndexError(f"{market} expected {expected} members, got {len(codes)}")
+            date.fromisoformat(asof)
+            if weights and cache is not None and asof > cache.trade_date:
+                raise CSIndexError(f"future weight date {asof}")
+            return asof, codes
+
+        hit = False
+        if checkpoint is not None:
+            content, fetched = checkpoint
+            try:
+                asof, codes = parse(content)
+                hit = weights or asof == cache.trade_date
+            except Exception as exc:
+                print(f"[csindex] invalid checkpoint {name}: {exc}; refetching", flush=True)
+        if not hit:
+            content = fetcher(url)
+            fetched = time.time()
+            try:
+                asof, codes = parse(content)
+            except Exception as exc:
+                raise CSIndexError(f"invalid {name}: {exc}") from exc
+            if cache is not None and (weights or asof == cache.trade_date):
+                cache.save_csindex_file(url, content, fetched)
+        print(f"[csindex] {name} asof={asof} cached={hit} elapsed={time.monotonic()-started:.1f}s", flush=True)
+        return content, asof, codes, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fetched))
+
     cons_url = f"{CSINDEX_BASE}/cons/{symbol}cons.xls"
-    content = fetcher(cons_url)
-    asof, members = _parse_cons(content)
-    if len(members) != expected:
-        raise CSIndexError(f"{market} expected {expected} members, got {len(members)}")
+    content, asof, members, fetched = download(cons_url)
     weights_url = f"{CSINDEX_BASE}/closeweight/{symbol}closeweight.xls"
     weights_date = None
     weights_sha = None
+    weights_fetched = None
     if require_weights:
-        weights_content = fetcher(weights_url)
-        weights_date = _parse_weights(weights_content)
+        weights_content, weights_date, _, weights_fetched = download(weights_url, weights=True)
         weights_sha = sha256_bytes(weights_content)
     return Membership(
         market=market,
@@ -121,7 +182,8 @@ def fetch_membership(
         weights_source_url=weights_url if require_weights else None,
         raw_bytes=len(content),
         weights_bytes=len(weights_content) if require_weights else None,
-        fetched_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        fetched_at_utc=fetched,
+        weights_fetched_at_utc=weights_fetched,
     )
 
 
@@ -130,5 +192,9 @@ def fetch_all_memberships(
     *,
     fetch: Callable[[str], bytes] | None = None,
     require_weights: bool = True,
+    cache: IngestCache | None = None,
 ) -> dict[str, Membership]:
-    return {market: fetch_membership(market, fetch=fetch, require_weights=require_weights) for market in markets}
+    return {
+        market: fetch_membership(market, fetch=fetch, require_weights=require_weights, cache=cache)
+        for market in markets
+    }

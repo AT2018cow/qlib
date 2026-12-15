@@ -515,6 +515,49 @@ def test_history_cache_prevents_second_fetch(tmp_path, monkeypatch):
     assert baostock.history_calls == [[new_member]]
 
 
+def test_errors_only_progress_does_not_claim_checkpoint(tmp_path, capsys):
+    symbol = "SH600000"
+    cache = IngestCache(tmp_path, TARGET_DATES[-1])
+    pipeline = OverlayPipeline(sina=FakeSina(fail=[symbol]), cache=cache)
+    result = pipeline._fetch_sina({symbol}, required_dates=TARGET_DATES, base_end=BASE_DATES[-1], asof=TARGET_DATES[-1])
+    log = capsys.readouterr().out
+    assert symbol in result.errors and cache.load_sina() is None
+    assert "unsaved_batch=1" in log and "checkpoint=" not in log
+
+
+@pytest.mark.parametrize("missing", ["raw", "hfq"])
+def test_partial_sina_retry_keeps_diagnostic_until_complete(tmp_path, missing):
+    symbol = "SH600000"
+    cache = IngestCache(tmp_path, TARGET_DATES[-1])
+    required = [BASE_DATES[-1], *TARGET_DATES]
+
+    def run(source):
+        return OverlayPipeline(sina=source, cache=cache)._fetch_sina(
+            {symbol}, required_dates=required, base_end=BASE_DATES[-1], asof=TARGET_DATES[-1]
+        )
+
+    failed = FakeSina(fail=[symbol]).fetch_pair([symbol, "SH600001"], required[0], required[-1])
+    cache.append_sina(failed, batch_index=1)
+
+    class Partial(FakeSina):
+        def fetch_pair(self, symbols, start, end, *, on_progress, **kw):
+            batch = super().fetch_pair(symbols, start, end)
+            raw = batch.series[symbol].raw.copy()
+            hfq = raw.copy()
+            hfq.pop(end)
+            if missing == "raw":
+                raw.pop(end)
+            batch.series[symbol] = SymbolSeries(raw=raw, hfq=hfq, source="sina")
+            on_progress(batch, 1, {})
+            return batch
+
+    result = run(Partial())
+    assert required[-1] in result.errors[symbol]
+    assert cache.load_sina().batch.errors == result.errors
+    assert not run(FakeSina()).errors
+    assert not cache.load_sina().batch.errors
+
+
 def test_cached_sina_requires_finite_hfq_for_all_required_dates(tmp_path):
     from data_ingest.cache import IngestCache
     from data_ingest.model import Bar, FetchBatch, SymbolSeries
@@ -718,6 +761,62 @@ class SuspendedBaoStock(FakeBaoStock):
             raw = _bars(symbol, BASE_DATES)
             output[symbol] = {"raw": raw, "hfq_close": {date: bar.close for date, bar in raw.items()}}
         return output
+
+
+def test_history_skip_reused_only_while_suspension_confirmed(tmp_path):
+    symbol = "SH600000"
+    source = SuspendedBaoStock()
+    cache = IngestCache(tmp_path, TARGET_DATES[-1])
+
+    def run(dates):
+        return OverlayPipeline(baostock=source, cache=cache)._history_backfill(
+            [symbol],
+            base_calendar=list(BASE_DATES),
+            target_dates=list(TARGET_DATES),
+            allow_missing_base_suspensions=False,
+            suspensions={symbol},
+            suspension_dates={symbol: set(dates)},
+        )
+
+    for _ in range(2):
+        assert run([BASE_DATES[-1], *TARGET_DATES])[4:] == ([], [symbol])
+    assert source.history_calls == [[symbol]]
+    assert not cache.load_history()["symbols"]
+    assert run([BASE_DATES[-1]])[4]
+    assert source.history_calls == [[symbol], [symbol]]
+
+
+def test_partial_history_preserves_deadline_and_retries_only_unvalidated_symbols(tmp_path, monkeypatch):
+    from data_ingest.baostock_source import BaoStockSource
+
+    codes = ["SH600001", "SH600002", "SH600003"]
+    source = BaoStockSource(isolate=True)
+    calls = []
+
+    def isolated(symbols, *args, **kwargs):
+        calls.append(symbols)
+        batch = FetchBatch()
+        history = {s: {"raw": _bars(s, BASE_DATES + TARGET_DATES)} for s in symbols}
+        if len(calls) == 1:
+            batch.errors[codes[1]] = "deadline exceeded"
+            del history[codes[1]]
+            history[codes[2]] = {"raw": {}}
+        return {"batch": batch, "history": history}
+
+    monkeypatch.setattr(source, "_isolated", isolated)
+    cache = IngestCache(tmp_path, TARGET_DATES[-1])
+    pipeline = OverlayPipeline(baostock=source, cache=cache)
+    kwargs = dict(
+        base_calendar=list(BASE_DATES),
+        target_dates=list(TARGET_DATES),
+        allow_missing_base_suspensions=False,
+        suspensions=set(),
+    )
+    unresolved = pipeline._history_backfill(codes, **kwargs)[4]
+    assert "SH600002: deadline exceeded" in unresolved
+    assert list(cache.load_history()["symbols"]) == codes[:1]
+    assert not pipeline._history_backfill(codes, **kwargs)[4]
+    assert calls == [codes, codes[1:]]
 
 
 def test_existing_stock_with_nan_base_row_resumes_from_last_anchor(tmp_path, monkeypatch):

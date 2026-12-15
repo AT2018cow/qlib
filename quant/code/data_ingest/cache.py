@@ -11,6 +11,7 @@ Layout::
     <root>/ingest_cache/<YYYY-MM-DD>/<contract>/
         request.json
         memberships.json
+        csindex-<file>.json
         sina-<batch>.parquet
         sina_errors.json
         sina_stats.json
@@ -20,16 +21,18 @@ Layout::
 
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import os
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
-from data_ingest.manifest import canonical_json, sha256_text, write_json
+from data_ingest.manifest import canonical_json, sha256_bytes, sha256_text, write_json
 from data_ingest.model import Bar, FetchBatch, Membership, SymbolSeries
 
 CACHE_CONTRACT = "ingest-cache-v2"
@@ -110,6 +113,38 @@ class IngestCache:
     def _request(self) -> dict | None:
         return _read_json(self.directory / "request.json")
 
+    def _csindex_path(self, url: str) -> Path:
+        return self.directory / f"csindex-{sha256_text(url)}.json"
+
+    def load_csindex_file(self, url: str) -> tuple[bytes, float] | None:
+        """Resume a partial download, never extending a checkpoint's one-hour lifetime."""
+        item = _read_json(self._csindex_path(url))
+        if not item or item.get("url") != url or item.get("trade_date") != self.trade_date:
+            return None
+        try:
+            if not 0 <= time.time() - item["fetched"] <= 3600:
+                return None
+            content = base64.b64decode(item["content"], validate=True)
+            if sha256_bytes(content) == item["sha256"]:
+                return content, item["fetched"]
+        except (KeyError, TypeError, ValueError):
+            pass
+        print(f"[csindex] invalid checkpoint: {url.rsplit('/', 1)[-1]}; refetching", flush=True)
+        return None
+
+    def save_csindex_file(self, url: str, content: bytes, fetched: float) -> None:
+        write_json(
+            self._csindex_path(url),
+            {
+                "trade_date": self.trade_date,
+                "url": url,
+                "fetched": fetched,
+                "sha256": sha256_bytes(content),
+                "content": base64.b64encode(content).decode("ascii"),
+            },
+        )
+        self._commit()
+
     def load_memberships(self, *, max_age_seconds: float | None = 3600.0) -> dict | None:
         """Read dated evidence. Only callers validating its exact session may bypass the TTL."""
         path = self.directory / "memberships.json"
@@ -137,6 +172,7 @@ class IngestCache:
                     source_url=item.get("source_url", ""),
                     weights_source_url=item.get("weights_source_url"),
                     fetched_at_utc=item.get("fetched_at_utc") or payload.get("fetched_at_utc"),
+                    weights_fetched_at_utc=item.get("weights_fetched_at_utc"),
                 )
         except (KeyError, TypeError, ValueError) as exc:
             raise CacheError(f"cached membership payload is invalid: {exc}") from exc
@@ -152,12 +188,21 @@ class IngestCache:
             # An endpoint can roll to another session before a rerun. Keep the
             # original evidence for this date, even if the ordinary TTL expired.
             return {key: value for key, value in existing.items() if key != "parsed"}
+        oldest = min(
+            [time.time()]
+            + [
+                datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+                for item in memberships.values()
+                for stamp in (item.fetched_at_utc, item.weights_fetched_at_utc)
+                if stamp
+            ]
+        )
         payload = {
             "schema_version": 1,
             "contract": self.contract,
             "trade_date": self.trade_date,
-            "fetched_at_epoch": time.time(),
-            "fetched_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "fetched_at_epoch": oldest,
+            "fetched_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(oldest)),
             "memberships": {
                 market: {
                     "asof": item.asof,
@@ -170,12 +215,18 @@ class IngestCache:
                     "source_url": item.source_url,
                     "weights_source_url": item.weights_source_url,
                     "fetched_at_utc": item.fetched_at_utc,
+                    "weights_fetched_at_utc": item.weights_fetched_at_utc,
                 }
                 for market, item in sorted(memberships.items())
             },
             "evidence": dict(evidence),
         }
         write_json(self.directory / "memberships.json", payload)
+        # Only an unfinished download may supply files to a forced refresh.
+        for item in memberships.values():
+            for url in (item.source_url, item.weights_source_url):
+                if url:
+                    self._csindex_path(url).unlink(missing_ok=True)
         self._commit()
         return payload
 
@@ -275,7 +326,10 @@ class IngestCache:
         frame.to_parquet(tmp, index=False)
         os.replace(tmp, path)
         errors = _read_json(self.directory / "sina_errors.json") or {"errors": {}}
-        errors.setdefault("errors", {}).update(batch.errors)
+        failures = errors.setdefault("errors", {})
+        for symbol in batch.series:
+            failures.pop(symbol, None)
+        failures.update(batch.errors)
         write_json(self.directory / "sina_errors.json", errors)
         if stats is not None:
             payload = _read_json(self.directory / "sina_stats.json") or {"batches": []}

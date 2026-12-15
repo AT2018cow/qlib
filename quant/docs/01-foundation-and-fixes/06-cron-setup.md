@@ -4,6 +4,7 @@
 > 生产已切换为 CSI300 / CSI500 / CSI1000 三市场、每市场独立 100 万账户、分市场 TopK/DropN。
 > ChiNext 日更与网页展示继续暂停。部署凭据与私有 workspace 信息不写入公开仓库。
 > 安全边界与凭证加固见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`。
+> 调样日遇到官方成分日期滞后或新成分历史回填不全，见[2026-12-14 故障复盘与人工续跑手册](16-rebalance-recovery-20261214.md)。
 
 ## 当前架构
 
@@ -20,6 +21,23 @@ T 23:00 `daily_postclose_check`：只读核对 T/U receipt 和状态，失败时
 T 23:15 `daily_evening_retry`：需要恢复时只转发至同一 daily_cron，已有主跑则排队
 U 07:00 `daily_readonly_check`：只读最终核对，不补建或重算
 ```
+
+## 免费数据源排障速查
+
+以下日志和续传规则以部署包含本次改动的代码为准。先查 Modal 的 `daily_cron` 和 `ensure_overlay` 调用状态，再按时间查看日志。单次请求异常不代表整次运行失败。任务仍在运行时不要重复提交。
+
+| 日志 | 如何判断及处理 |
+|---|---|
+| `[overlay] materializing` → `base ready` | 正在加载昨日底座、解析交易日历。进入 `[csindex] fetching` 后才开始下载官方文件。 |
+| `[csindex]` | 按文件查看尝试次数、HTTP 状态或异常类型、等待时间、文件日期及 `cached`。403 停止本文件重试；429、服务端错误和传输异常在原三次尝试上限内退避。服务器要求等待超过 60 秒时结束本次文件请求，留待后续恢复。 |
+| `[sina] checkpoint`、`unsaved_batch`、`[overlay] sina ready` | `checkpoint` 表示已写入行情批次，`unsaved_batch` 表示本批没有可写入的行情。缺日期或有效后复权价格时，错误保留到补齐。429 触发共享冷却；等待会超过批次期限时停止请求。403 不由外层逐股重试重新发起。 |
+| `[overlay] baostock checked`、`BaoStock supplied raw series` | 分别表示补充行情和交叉校验的获取结果、缺失原始行情的补充数量。最终以调整证据检查和 Provider `PASS` 为准。 |
+| `[baostock] history`、`[history]` | 区分已处理、下载失败、超时和通过重建校验的数量。`deadline_exceeded` 只统计有明确超时证据的项目；具体股票和原因见 `PipelineError`。只保留通过重建的历史。停牌跳过标记单独保存，补跑时须再次确认底座日及全部目标日的停牌证据。 |
+| `[risk] ST` | `switching to backup` 表示开始切换，`verified source=...` 才表示取得快照。`reference-only` 是降级，不能解读为未发现 ST。 |
+
+**中证文件续传：** 三市场串行下载。首次下载或强制刷新中断时，`cn_data_overlay/ingest_cache/<T>/ingest-cache-v2/csindex-*.json` 保留本轮已校验文件。重跑核对交易日、URL、1 小时有效期和 SHA-256，重新解析文件，仅补缺失或无效项。仅 T 日成分文件可单独复用；月度权重允许较早日期，核验指数代码、行数、成分代码唯一性及权重数值。整组写入 `memberships.json` 后清理本轮单文件。成分和权重分别保留实际获取时间，普通日整组有效期从最早文件起算。调样日仍须全部市场具备当日成分证据，完整同日证据不受普通有效期限制。
+
+**恢复与验收：** 失败时查私有卷 `provider_builds/<T>/failed-*.json`（若已生成），按[人工续跑手册](16-rebalance-recovery-20261214.md)复用缓存。成功以 `postclose_status/<U>.json` 的 `COMPLETED` 和公网核验为准。
 
 ## 生产协议
 

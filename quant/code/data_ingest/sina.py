@@ -25,10 +25,10 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from email.utils import parsedate_to_datetime
 from typing import Iterable
 from urllib.parse import urlsplit
 
+from data_ingest.http_retry import permanent_client_error, retry_after_seconds
 from data_ingest.model import Bar, FetchBatch, SymbolSeries
 from data_ingest.symbols import SymbolError, normalize_code, to_sina_symbol
 
@@ -43,8 +43,18 @@ class SinaError(RuntimeError):
     """Raised when a Sina request cannot be completed after retries."""
 
 
+class _StopRetry(SinaError):
+    """Do not restart this request through the outer symbol retry loop."""
+
+
 _thread_state = threading.local()
 _fast_version_checked = None
+
+
+def _check_deadline(wait=0.0):
+    deadline = getattr(_thread_state, "deadline", None)
+    if deadline is not None and time.monotonic() + wait >= deadline:
+        raise _StopRetry("batch deadline exceeded" if not wait else "retry wait exceeds remaining batch budget")
 
 
 def _fast_available() -> bool:
@@ -154,49 +164,43 @@ class _TokenBucket:
         self.capacity = rate
         self.tokens = rate
         self.updated = now_fn()
+        self.resume_at = self.updated
         self._now_fn = now_fn
         self._sleep_fn = sleep_fn
         self._lock = threading.Lock()
 
+    def defer(self, seconds):
+        """Apply a rate-limit response to all workers sharing this source."""
+        with self._lock:
+            self.resume_at = max(self.resume_at, self._now_fn() + seconds)
+            self.updated = self.resume_at
+            self.tokens = 1.0  # avoid a full burst when the cooldown ends
+
     def acquire(self):
         while True:
+            _check_deadline()
             with self._lock:
                 now = self._now_fn()
                 elapsed = max(0.0, now - self.updated)
                 self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
-                self.updated = now
-                if self.tokens >= 1.0:
+                self.updated = max(self.updated, now)
+                if self.resume_at - now > MAX_RETRY_AFTER_SECONDS:
+                    raise _StopRetry("HTTP 429: server cooldown exceeds wait budget")
+                if now < self.resume_at:
+                    wait = self.resume_at - now
+                elif self.tokens >= 1.0:
                     self.tokens -= 1.0
                     return
-                wait = (1.0 - self.tokens) / self.rate
+                else:
+                    wait = (1.0 - self.tokens) / self.rate
+            _check_deadline(wait)
             self._sleep_fn(wait)
 
 
 def _parse_retry_after(value, *, now=None):
     """Parse seconds or an HTTP date and clamp to the audited global ceiling."""
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        seconds = float(text)
-    except ValueError:
-        try:
-            parsed = parsedate_to_datetime(text)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if parsed is None:
-            return None
-        if parsed.tzinfo is None:
-            from datetime import timezone
-
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        current = now if now is not None else time.time()
-        seconds = parsed.timestamp() - float(current)
-    if seconds != seconds:
-        return None
-    return min(MAX_RETRY_AFTER_SECONDS, max(0.0, float(seconds)))
+    seconds = retry_after_seconds(value, now=now)
+    return None if seconds is None else min(MAX_RETRY_AFTER_SECONDS, seconds)
 
 
 def _thread_session(pool_size):
@@ -229,8 +233,6 @@ def _http_text(
     max_retry_after=MAX_RETRY_AFTER_SECONDS,
 ) -> str:
     """Fetch text with connection reuse, bounded backoff and rate metrics."""
-    import requests
-
     host = urlsplit(url).netloc or url
     session = session or _thread_session(4)
     jitter_fn = jitter_fn or random.uniform
@@ -239,23 +241,35 @@ def _http_text(
     for attempt in range(retries):
         if bucket is not None:
             bucket.acquire()
+        _check_deadline()
         started = time.monotonic()
         try:
             response = session.get(url, timeout=timeouts, headers=_UA)
             status = response.status_code
             latency = time.monotonic() - started
-            if status in RETRY_STATUSES:
-                retry_after = None
-                if status in (429, 503):
-                    retry_after = _parse_retry_after(response.headers.get("Retry-After"), now=now_fn())
-                if retry_after is not None:
-                    delay = min(float(max_retry_after), retry_after)
-                else:
+            if permanent_client_error(status):
+                if metrics is not None:
+                    metrics.record(host, status, latency, error=True)
+                raise _StopRetry(f"HTTP {status}")
+            if status in RETRY_STATUSES or 500 <= status < 600:
+                delay = retry_after_seconds(response.headers.get("Retry-After"), now=now_fn())
+                if status == 429:
+                    delay = delay or min(max_retry_after, max(1.0, backoff) * 2**attempt)
+                    if bucket is not None:
+                        bucket.defer(delay)
+                if (delay is not None and delay > max_retry_after) or (
+                    attempt + 1 == retries and (status == 429 or delay is not None)
+                ):
+                    if metrics is not None:
+                        metrics.record(host, status, latency, error=True)
+                    raise _StopRetry(f"HTTP {status}: retry budget exhausted")
+                if delay is None:
                     base = min(float(max_retry_after), backoff * (2**attempt))
                     delay = jitter_fn(0.0, base)
                 if metrics is not None:
                     metrics.record(host, status, latency, retry=True, sleep=delay)
                 if attempt + 1 < retries:
+                    _check_deadline(delay)
                     sleep_fn(delay)
                     continue
                 last_error = SinaError(f"HTTP {status}")
@@ -266,6 +280,8 @@ def _http_text(
             if metrics is not None:
                 metrics.record(host, status, latency, success=True)
             return response.text
+        except _StopRetry:
+            raise
         except Exception as exc:  # noqa: BLE001 - provider boundary
             last_error = exc
             if attempt + 1 < retries:
@@ -274,26 +290,11 @@ def _http_text(
                 if metrics is not None:
                     status = getattr(getattr(exc, "response", None), "status_code", None)
                     metrics.record(host, status, None, retry=True, sleep=delay, error=True)
+                _check_deadline(delay)
                 sleep_fn(delay)
             elif metrics is not None:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 metrics.record(host, status, None, error=True)
-    raise SinaError(f"{type(last_error).__name__}: {last_error}")
-
-    import requests
-
-    last_error: Exception | None = None
-    for attempt in range(retries):
-        try:
-            response = requests.get(url, timeout=timeouts, headers=_UA)
-            response.raise_for_status()
-            if not response.text:
-                raise SinaError("empty response")
-            return response.text
-        except Exception as exc:  # noqa: BLE001 - provider boundary
-            last_error = exc
-            if attempt + 1 < retries:
-                time.sleep(backoff * (attempt + 1))
     raise SinaError(f"{type(last_error).__name__}: {last_error}")
 
 
@@ -490,12 +491,14 @@ class SinaSource:
         import pandas as pd
 
         sina_symbol = to_sina_symbol(symbol)
+        _check_deadline()
         raw = ak.stock_zh_a_daily(
             symbol=sina_symbol,
             start_date=start.replace("-", ""),
             end_date=end.replace("-", ""),
             adjust="",
         )
+        _check_deadline()
         factors = ak.stock_zh_a_daily(
             symbol=sina_symbol,
             start_date=start.replace("-", ""),
@@ -526,9 +529,15 @@ class SinaSource:
                         setattr(_thread_state, "fast_unavailable", f"{type(exc).__name__}: {exc}")
                         return self._public_pair(symbol, start, end)
                 return self._public_pair(symbol, start, end)
+            except _StopRetry:
+                raise
             except Exception as exc:  # noqa: BLE001 - provider boundary
                 last_error = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if permanent_client_error(status) or status == 429:
+                    break
                 if attempt + 1 < self.retries:
+                    _check_deadline(self.retry_sleep * (attempt + 1))
                     time.sleep(self.retry_sleep * (attempt + 1))
         raise SinaError(f"{symbol}: {type(last_error).__name__}: {last_error}")
 
@@ -622,8 +631,16 @@ class SinaSource:
             )
             pending = FetchBatch()
 
+        def fetch_before_deadline(code):
+            _thread_state.deadline = deadline
+            try:
+                _check_deadline()
+                return self._fetch_pair_one(code, start, end)
+            finally:
+                del _thread_state.deadline
+
         executor = ThreadPoolExecutor(max_workers=self.workers)
-        futures = {executor.submit(self._fetch_pair_one, code, start, end): code for code in codes}
+        futures = {executor.submit(fetch_before_deadline, code): code for code in codes}
         try:
             for future in as_completed(futures, timeout=max(0.001, deadline - time.monotonic())):
                 code = futures[future]
@@ -632,6 +649,9 @@ class SinaSource:
                 except Exception as exc:  # noqa: BLE001 - provider boundary
                     merged.errors[code] = f"{type(exc).__name__}: {exc}"
                     pending.errors[code] = merged.errors[code]
+                    if len(merged.errors) <= 3:
+                        reason = str(exc) if isinstance(exc, _StopRetry) else type(exc).__name__
+                        print(f"[sina] {code} failed: {reason}", flush=True)
                     continue
                 if not raw:
                     merged.errors[code] = "empty history response"

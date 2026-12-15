@@ -56,6 +56,7 @@ def _membership_payload(memberships: Mapping[str, Membership]) -> dict:
             "source_url": item.source_url,
             "weights_source_url": item.weights_source_url,
             "fetched_at_utc": item.fetched_at_utc,
+            "weights_fetched_at_utc": item.weights_fetched_at_utc,
         }
         for market, item in sorted(memberships.items())
     }
@@ -115,16 +116,27 @@ def _required_dates_for_symbol(required_dates, symbol: str) -> list[str]:
     return list(required_dates)
 
 
-def _merge_batches(target: FetchBatch, incoming: FetchBatch) -> None:
+def _merge_batches(target: FetchBatch, incoming: FetchBatch, *, required_dates=None) -> None:
     for symbol, series in incoming.series.items():
         if symbol in target.series:
             raw = dict(target.series[symbol].raw)
             raw.update(series.raw)
             hfq = dict(target.series[symbol].hfq)
+            if required_dates is not None:
+                for day in series.raw.keys() - series.hfq.keys():
+                    hfq.pop(day, None)
             hfq.update(series.hfq)
             target.series[symbol] = SymbolSeries(raw=raw, hfq=hfq, source=series.source)
         else:
             target.series[symbol] = series
+        if required_dates is not None:
+            dates = _required_dates_for_symbol(required_dates, symbol)
+            merged = target.series[symbol]
+            missing = [day for day in dates if not _series_complete(merged, [day])]
+            if missing:
+                target.errors[symbol] = f"incomplete raw/hfq: {', '.join(missing)}"
+            else:
+                target.errors.pop(symbol, None)
     target.errors.update(incoming.errors)
 
 
@@ -184,7 +196,9 @@ class OverlayPipeline:
             self._memberships = cached["parsed"]
             print(f"[overlay] memberships reused from cache: {cached.get('fetched_at_utc')}", flush=True)
             return {market: self._memberships[market] for market in markets}
-        memberships = fetch_all_memberships(markets, fetch=self.csindex_fetch, require_weights=self.require_weights)
+        memberships = fetch_all_memberships(
+            markets, fetch=self.csindex_fetch, require_weights=self.require_weights, cache=self.cache
+        )
         self._memberships = dict(memberships)
         if self.cache is not None and (not require_current or usable(memberships, exact=True)):
             evidence = {
@@ -244,6 +258,7 @@ class OverlayPipeline:
                 source_url=f"base_pit:{base_end}",
                 weights_source_url=official.weights_source_url,
                 fetched_at_utc=official.fetched_at_utc,
+                weights_fetched_at_utc=official.weights_fetched_at_utc,
             )
         policy = {
             "mode": "BASE_PIT_LAG",
@@ -268,7 +283,9 @@ class OverlayPipeline:
             batch.series[symbol] = series
             if _series_complete(series, _required_dates_for_symbol(required_dates, symbol)):
                 complete.add(symbol)
-        batch.errors.update({key: value for key, value in cached.batch.errors.items() if key in current})
+        batch.errors.update(
+            {key: value for key, value in cached.batch.errors.items() if key in current and key not in complete}
+        )
         return batch, complete
 
     def _fetch_sina(
@@ -294,10 +311,18 @@ class OverlayPipeline:
             cached.stats = {"cache_hit": True, "completed": len(complete), "refetched": 0}
             return cached
         progress = None
+        processed = set()
         if self.cache is not None:
 
             def on_progress(batch: FetchBatch, index: int, stats: dict) -> None:
-                self.cache.append_sina(batch, batch_index=index, stats=stats)
+                _merge_batches(cached, batch, required_dates=required_dates)
+                processed.update(batch.series)
+                errors = dict(batch.errors)
+                errors.update({code: cached.errors[code] for code in batch.series if code in cached.errors})
+                checkpoint = FetchBatch(series=batch.series, errors=errors)
+                saved = self.cache.append_sina(checkpoint, batch_index=index, stats=stats)
+                label = "checkpoint" if saved is not None else "unsaved_batch"
+                print(f"[sina] {label}={index} requested={len(refetch)} progress={stats}", flush=True)
 
             progress = on_progress
 
@@ -308,7 +333,9 @@ class OverlayPipeline:
             on_progress=progress,
             progress_every=self.progress_every,
         )
-        _merge_batches(cached, fetched)
+        # Injected sources may return some or all results without progress callbacks.
+        remaining = {code: series for code, series in fetched.series.items() if code not in processed}
+        _merge_batches(cached, FetchBatch(series=remaining, errors=fetched.errors), required_dates=required_dates)
         cached.stats = {
             "cache_hit": bool(complete),
             "cache_complete": len(complete),
@@ -469,7 +496,16 @@ class OverlayPipeline:
             return history_rows, target_rows, history_start, provenance, unresolved, skipped
         cached = self.cache.load_history() if self.cache is not None else None
         cached_symbols = (cached or {}).get("symbols") or {}
-        to_fetch = [symbol for symbol in missing_base if symbol not in cached_symbols]
+        # A prior suspension skip is reusable only with fresh evidence for
+        # the base close and every target session. It is not a valid history.
+        prior_skips = set((cached or {}).get("skipped_suspended", []))
+        confirmed = {
+            symbol
+            for symbol in missing_base
+            if symbol in suspensions and all(day in suspension_dates.get(symbol, set()) for day in target_dates)
+        }
+        reused = prior_skips & confirmed
+        to_fetch = [symbol for symbol in missing_base if symbol not in cached_symbols and symbol not in reused]
         fetched_history: dict[str, dict] = {}
         if to_fetch:
             print(f"[overlay] fetching BaoStock history for {len(to_fetch)} new members", flush=True)
@@ -478,24 +514,14 @@ class OverlayPipeline:
                 base_calendar[0],
                 target_dates[-1],
             )
-            if self.cache is not None:
-                merged = dict(cached_symbols)
-                for symbol, payload in fetched_history.items():
-                    if payload.get("error"):
-                        continue
-                    merged[symbol] = {
-                        "raw": {date: _sanitize(_bar_payload(bar)) for date, bar in payload["raw"].items()},
-                        "hfq_close": payload.get("hfq_close") or {},
-                    }
-                self.cache.save_history(
-                    {
-                        "schema_version": 1,
-                        "source": "baostock:adjustflag=3 + preclose",
-                        "symbols": merged,
-                    }
-                )
-                cached_symbols = merged
+        # Persist only histories that pass reconstruction. Otherwise a partial
+        # but error-free response can prevent all future retries for a symbol.
+        merged = dict(cached_symbols)
         for symbol in missing_base:
+            merged.pop(symbol, None)
+            if symbol in reused:
+                skipped.append(symbol)
+                continue
             payload = fetched_history.get(symbol) or cached_symbols.get(symbol)
             if not payload or payload.get("error"):
                 error = (payload or {}).get("error", "no cached history")
@@ -516,10 +542,7 @@ class OverlayPipeline:
                     target_dates=target_dates,
                 )
             except BackfillError as exc:
-                all_suspended = symbol in suspensions and all(
-                    date in suspension_dates.get(symbol, set()) for date in target_dates
-                )
-                if all_suspended or (allow_missing_base_suspensions and symbol in suspensions):
+                if symbol in confirmed or (allow_missing_base_suspensions and symbol in suspensions):
                     skipped.append(symbol)
                     continue
                 unresolved.append(str(exc))
@@ -528,6 +551,28 @@ class OverlayPipeline:
             target_rows[symbol] = result["target"]
             history_start[symbol] = result["start_index"]
             provenance[symbol] = result["provenance"]
+            if symbol in cached_symbols:
+                merged[symbol] = cached_symbols[symbol]
+            elif self.cache is not None:
+                merged[symbol] = {
+                    "raw": {date: _sanitize(_bar_payload(bar)) for date, bar in raw_bars.items()},
+                    "hfq_close": payload.get("hfq_close") or {},
+                }
+        skip_cache = set(skipped) & confirmed
+        if self.cache is not None and (to_fetch or merged.keys() != cached_symbols.keys() or skip_cache != prior_skips):
+            self.cache.save_history(
+                {
+                    "schema_version": 1,
+                    "source": "baostock:adjustflag=3 + preclose",
+                    "symbols": merged,
+                    "skipped_suspended": sorted(skip_cache),
+                }
+            )
+        print(
+            f"[history] requested={len(missing_base)} fetched={len(to_fetch)} validated={len(history_rows)} "
+            f"unresolved={len(unresolved)} skipped={len(skipped)}",
+            flush=True,
+        )
         return history_rows, target_rows, history_start, provenance, unresolved, skipped
 
     def build(
@@ -761,6 +806,9 @@ class OverlayPipeline:
             raise PipelineError(
                 "coverage remains incomplete after primary and fallback fetches: " f"{unavailable[:10]}"
             )
+        if missing:
+            supplied = len(set(missing) & fallback.series.keys())
+            print(f"[overlay] BaoStock supplied raw series for {supplied}/{len(missing)} missing symbols", flush=True)
         preclose: dict[tuple[str, str], float] = {}
         suspensions: set[str] = set()
         suspension_dates: dict[str, set[str]] = {}

@@ -161,10 +161,12 @@ def build_provider_archive(
         if error is not None:
             raise ProviderBuildError(f"existing provider base is invalid: {error}")
         context["base"] = {"kind": base.kind, "date": base.date, "digest": base.digest}
+        print(f"[overlay] materializing {base.kind} base={base.date} target={trade_date}", flush=True)
         base_local = materialize(base, work / "base", cache_root=str(work / "cache"))
         base_calendar = read_calendar(base_local)
         target_dates = resolve_target_dates(base_calendar, trade_date, fetch_sina_calendar())
         context["target_dates"] = target_dates
+        print(f"[overlay] base ready; target sessions={target_dates}", flush=True)
 
         cache = IngestCache(root, trade_date, commit_fn=commit_fn)
         metrics: dict = {"stages": {}}

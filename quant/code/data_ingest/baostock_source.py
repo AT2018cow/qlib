@@ -135,7 +135,7 @@ def _child_worker(payload: dict) -> None:
     mode = payload["mode"]
     try:
         with _session() as bs:
-            for symbol in payload["symbols"]:
+            for index, symbol in enumerate(payload["symbols"], 1):
                 target = output / f"{symbol}.json"
                 if target.is_file():
                     continue
@@ -148,6 +148,8 @@ def _child_worker(payload: dict) -> None:
                     if mode == "history" and payload.get("hfq"):
                         body["hfq_close"] = _query_hfq(bs, symbol, payload["start"], payload["end"])
                     target.write_text(json.dumps(body, allow_nan=False))
+                    if mode == "history" and index % 10 == 0:
+                        print(f"[baostock] history processed={index}/{len(payload['symbols'])}", flush=True)
                 except Exception as exc:  # noqa: BLE001 - provider boundary
                     target.write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
     except Exception as exc:  # noqa: BLE001 - session boundary
@@ -247,7 +249,13 @@ class BaoStockSource:
                     else f"worker did not complete{': ' + session_error if session_error else ''}"
                 )
                 continue
-            body = json.loads(path.read_text())
+            try:
+                body = json.loads(path.read_text())
+            except (ValueError, OSError) as exc:
+                # The deadline can interrupt the worker mid-write. Preserve
+                # completed siblings and report this symbol as unresolved.
+                batch.errors[code] = "deadline exceeded during write" if timed_out else f"unreadable result: {exc}"
+                continue
             if body.get("error"):
                 batch.errors[code] = str(body["error"])
                 continue
@@ -298,7 +306,14 @@ class BaoStockSource:
             finally:
                 self.deadline_seconds = previous
         if self.isolate:
-            return self._isolated(symbols, start, end, "3", mode="history")["history"]
+            result = self._isolated(symbols, start, end, "3", mode="history")
+            errors = result["batch"].errors
+            print(
+                f"[baostock] history completed={len(result['history'])} failed={len(errors)} "
+                f"deadline_exceeded={sum('deadline exceeded' in error for error in errors.values())}",
+                flush=True,
+            )
+            return {**result["history"], **{code: {"error": error} for code, error in errors.items()}}
         codes = sorted({normalize_code(symbol) for symbol in symbols})
         output: dict[str, dict] = {}
         with self._session() as bs:
