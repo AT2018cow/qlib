@@ -80,14 +80,54 @@ def test_preview_branch_cannot_be_configured_as_production(monkeypatch):
         pages._canonical("a" * 32, "mock-token")
 
 
+def canonical_deployment():
+    return {
+        "id": "deployment",
+        "url": f"https://aabbccdd.{pages.PROJECT}.pages.dev",
+        "environment": "production",
+        "deployment_trigger": {"metadata": {"branch": "main", "commit_message": f"qlib static build {DIGEST}"}},
+        "latest_stage": {"name": "deploy", "status": "success"},
+    }
+
+
+@pytest.mark.parametrize(
+    "defect", ["id", "url", "environment", "branch", "commit_message", "status", "name", "changed", "file"]
+)
+def test_public_match_alone_cannot_confirm_production(tmp_path, monkeypatch, defect):
+    current = canonical_deployment()
+    if defect in ("branch", "commit_message"):
+        current["deployment_trigger"]["metadata"][defect] = "other"
+    elif defect in ("status", "name"):
+        current["latest_stage"][defect] = "other"
+    elif defect in current:
+        current[defect] = ""
+    release = {"usage_date": USAGE, "build_sha256": DIGEST, "files": {"signals/bad.csv": DIGEST}}
+    calls = iter(range(20))
+
+    def canonical(*args):
+        if defect == "changed":
+            return {**current, "id": str(next(calls))}
+        return current
+
+    monkeypatch.setattr(pages, "_canonical", canonical)
+    monkeypatch.setattr(pages, "_read_release", lambda base: release)
+    monkeypatch.setattr(pages, "_read", lambda url: b'{"dates": []}')
+    monkeypatch.setattr(pages.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(pages.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected re-upload"))
+    if defect == "changed":
+        monkeypatch.setattr(pages, "_verify_public", lambda *args: None)
+    message = {"changed": "changed during", "file": "public file"}.get(defect, "metadata differs")
+    with pytest.raises(ValueError, match=message):
+        pages.upload_site(tmp_path, release, preview=False, env={}, account="", token="")
+
+
 @pytest.mark.parametrize("preview", [False, True])
 def test_pages_first_upload_and_lost_response_recovery(tmp_path, monkeypatch, preview):
     payloads = {}
     uploads = []
     preview_base = f"https://{pages.PREVIEW_BRANCH}.{pages.PROJECT}.pages.dev"
     base = preview_base if preview else pages.PUBLIC_URL
-    canonical_url = f"https://aabbccdd.{pages.PROJECT}.pages.dev"
-    canonical = {"id": "deployment", "url": canonical_url, "deployment_trigger": {"metadata": {"commit_hash": COMMIT}}}
+    canonical = canonical_deployment()
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "a" * 32)
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "mock-token")
     monkeypatch.setattr(pages, "_canonical", lambda *args: canonical)
@@ -102,8 +142,8 @@ def test_pages_first_upload_and_lost_response_recovery(tmp_path, monkeypatch, pr
     frozen = pages.store.seed(archive, inputs, COMMIT, SESSION, USAGE)
 
     def read(url):
-        prefix = canonical_url if url.startswith(canonical_url) else base
-        path = url.removeprefix(prefix + "/")
+        assert url.startswith(base + "/"), "deployment-specific URLs require Cloudflare Access"
+        path = url.removeprefix(base + "/")
         if path == pages.RELEASE_FILE and path not in payloads:
             return b"<!DOCTYPE html>"  # existing SPA fallback at the same commit
         if path.startswith("signals/available_dates_") and path not in payloads:
@@ -124,6 +164,7 @@ def test_pages_first_upload_and_lost_response_recovery(tmp_path, monkeypatch, pr
             assert f"--branch={pages.PREVIEW_BRANCH if preview else 'main'}" in args
             site = Path(args[3])
             payloads.update({str(p.relative_to(site)): p.read_bytes() for p in site.rglob("*") if p.is_file()})
+            canonical["deployment_trigger"]["metadata"]["commit_message"] = args[args.index("--commit-message") + 1]
             uploads.append(args)
 
     monkeypatch.setattr(pages, "_read", read)

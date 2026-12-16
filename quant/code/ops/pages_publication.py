@@ -214,18 +214,35 @@ def _read_release(base):
     return json.loads(payload)
 
 
+def _build_message(release):
+    return f"qlib static build {release['build_sha256']}"
+
+
+def _verify_canonical(current, release):
+    """Bind the production alias to Wrangler's build even when Access protects deployment URLs."""
+    metadata = (current.get("deployment_trigger") or {}).get("metadata") or {}
+    stage = current.get("latest_stage") or {}
+    if (
+        not current.get("id")
+        or not re.fullmatch(rf"https://[0-9a-f]+\.{PROJECT}\.pages\.dev", current.get("url") or "")
+        or current.get("environment") != "production"
+        or metadata.get("branch") != "main"
+        or metadata.get("commit_message") != _build_message(release)
+        or stage.get("name") != "deploy"
+        or stage.get("status") != "success"
+    ):
+        raise ValueError("Cloudflare canonical deployment metadata differs from the verified production build")
+
+
 def upload_site(site, release, *, preview, env, account, token):
     """Direct Upload with a pinned public readback and no data-date regression."""
     branch = PREVIEW_BRANCH if preview else "main"
     base = f"https://{PREVIEW_BRANCH}.{PROJECT}.pages.dev" if preview else PUBLIC_URL
-    current = _canonical(account, token)  # guard against preview branch becoming production
-    if preview:
-        deployed = _read_release(base)
-    else:
-        deployed = None
-        deployed_url = current.get("url", "")
-        if re.fullmatch(rf"https://[0-9a-f]+\.{PROJECT}\.pages\.dev", deployed_url):
-            deployed = _read_release(deployed_url)
+    _canonical(account, token)  # guard against preview branch becoming production
+    deployed = _read_release(base)
+    if not preview:
+        if deployed and deployed.get("usage_date", "") > release["usage_date"]:
+            raise ValueError("refusing to replace a newer public Pages release")
         for suffix in MARKETS.values():
             index = json.loads(_read(f"{base}/{_index_path(suffix)}"))
             if (index.get("dates") or ["0000-00-00"])[0] > release["usage_date"]:
@@ -240,7 +257,7 @@ def upload_site(site, release, *, preview, env, account, token):
                 f"--project-name={PROJECT}",
                 f"--branch={branch}",
                 "--commit-message",
-                f"qlib static build {release['build_sha256']}",
+                _build_message(release),
                 "--skip-caching",
             ],
             cwd=site.parent,
@@ -257,16 +274,15 @@ def upload_site(site, release, *, preview, env, account, token):
         try:
             current = {} if preview else _canonical(account, token)
             if not preview:
-                url = current.get("url", "")
-                if (
-                    not current.get("id")
-                    or not re.fullmatch(rf"https://[0-9a-f]+\.{PROJECT}\.pages\.dev", url)
-                    or _read_release(url) != release
-                ):
-                    raise ValueError("Cloudflare canonical deployment differs from the verified build")
+                _verify_canonical(current, release)
             if _read_release(base) != release:
                 raise ValueError("public release manifest does not match the uploaded build")
             _verify_public(release, base)
+            if not preview:
+                confirmed = _canonical(account, token)
+                _verify_canonical(confirmed, release)
+                if confirmed["id"] != current["id"]:
+                    raise ValueError("Cloudflare production deployment changed during public verification")
             return {
                 "status": "PREVIEWED" if preview else "PUBLISHED",
                 "url": base,
