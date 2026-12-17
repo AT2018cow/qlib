@@ -34,6 +34,9 @@ U 07:00 `daily_readonly_check`：只读最终核对，不补建或重算
 | `[overlay] baostock checked`、`BaoStock supplied raw series` | 分别表示补充行情和交叉校验的获取结果、缺失原始行情的补充数量。最终以调整证据检查和 Provider `PASS` 为准。 |
 | `[baostock] history`、`[history]` | 区分已处理、下载失败、超时和通过重建校验的数量。`deadline_exceeded` 只统计有明确超时证据的项目；具体股票和原因见 `PipelineError`。只保留通过重建的历史。停牌跳过标记单独保存，补跑时须再次确认底座日及全部目标日的停牌证据。 |
 | `[risk] ST` | `switching to backup` 表示开始切换，`verified source=...` 才表示取得快照。`reference-only` 是降级，不能解读为未发现 ST。 |
+| `[names] primary`、`reused=tencent` | 名称主源失败后，逐份校验本轮 ST 备用源已取得的腾讯行情，逐股取最新有效名称，再用缓存补缺。`refreshed` 和 `cached` 分别是行情和缓存提供的去重代码数。不为名称另发腾讯请求。 |
+| `[names] cache rejected`、`cache unreadable` | 前者表示旧表校验失败，后者表示读取异常。缓存支持 UTF-8 BOM。没有有效缓存时，重建至少需要 5000 个不同代码，且覆盖沪深京三市。无法取得有效名称表时不将坏表写入公开快照，网站构建可沿用此前快照中的名称表。 |
+| `[names] market=...` | 网站构建按市场记录最新使用日的榜单 `ranking`、持仓及待买卖股票并集 `paper` 的名称覆盖数。`missing`、`codes` 为两组去重后的缺失数和代码；`paper=unavailable` 表示无法核对该组，不能解释为零缺失。名称缺失显示“名称待更新”，覆盖完整不代表更名信息实时。 |
 
 **中证文件续传：** 三市场串行下载。首次下载或强制刷新中断时，`cn_data_overlay/ingest_cache/<T>/ingest-cache-v2/csindex-*.json` 保留本轮已校验文件。重跑核对交易日、URL、1 小时有效期和 SHA-256，重新解析文件，仅补缺失或无效项。仅 T 日成分文件可单独复用；月度权重允许较早日期，核验指数代码、行数、成分代码唯一性及权重数值。整组写入 `memberships.json` 后清理本轮单文件。成分和权重分别保留实际获取时间，普通日整组有效期从最早文件起算。调样日仍须全部市场具备当日成分证据，完整同日证据不受普通有效期限制。
 
@@ -86,7 +89,7 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 生产侧只向 Modal 写每日榜单和收益，不再自动写 GitHub。GitHub 保留代码、冻结研究证据和网页合同测试。现有网站开发工作流只构建冻结夹具，不上传公网。Cloudflare 仍托管正式站，其现有项目、域名和历史日历不变。
 
 - `qlib-prod-data` 仍保存 Provider、信号 journal 和独立 paper state。`qlib-prod-website-simulation` 仍保存网站模拟的结果、账本和续算祖先。模型、执行和收益计算合同不变。
-- `qlib-prod-publication` 只保存网站可公开的数据。固定历史基线后，每个交易日一个不可变快照，包含三市场 12 个 signal sidecar 和 3 条 NAV 曲线，绑定 Provider、发布源码、前一交易日快照和实际字节。名称表抓取的两次尝试及重试等待共用 75 秒预算，到期终止抓取并沿用最近一份有效名称表。只有校验通过的新表才替换缓存。缺多市场文件、缺档或摘要偏离均停止发布。
+- `qlib-prod-publication` 只保存网站可公开的数据。固定历史基线后，每个交易日一个不可变快照，包含三市场 12 个 signal sidecar 和 3 条 NAV 曲线，绑定 Provider、发布源码、前一交易日快照和实际字节。名称主源的两次尝试及重试等待共用 75 秒预算，到期终止抓取，按上述顺序复用本轮腾讯行情或缓存。只有校验通过的新表才替换缓存。缺多市场文件、缺档或摘要偏离均停止发布。
 - `publish_pages` 只读公开卷，用已随 App 部署的代码构建和上传，不克隆仓库，不挂载 Provider 或账户卷。网站保留最近一年及首日比较需要的前一交易日，旧数据留在归档。上传前后核对同一份不可变快照、三个市场的实际文件和 v1/v2 六个日期索引。协调器仅在公网验证通过后把 `DATA_READY` 改为 `COMPLETED`。仅上传失败时，23:15 复验并从冻结快照重传。
 - 上传函数单独引用 `pages-publish`，包含 `CLOUDFLARE_ACCOUNT_ID` 和仅授权 `Cloudflare Pages: Edit` 的 `CLOUDFLARE_API_TOKEN`。两个生产计算入口和巡检不需要 GitHub PAT。现有 Secret 保留至正式验收及回滚窗口结束。
 

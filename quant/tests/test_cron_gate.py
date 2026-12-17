@@ -490,7 +490,7 @@ def test_paper_planner_prefers_st_and_only_transport_fallback(tmp_path, monkeypa
         "vol": types.SimpleNamespace(reload=lambda: None),
         "_reload_volume_strict": lambda: None,
         "_paper_state_path": lambda market, lineage: tmp_path / "state.json",
-        "_current_st_risk_snapshot": lambda instruments: outcome["data"],
+        "_current_st_risk_snapshot": lambda instruments, **kwargs: outcome["data"],
     }
     fn = _modal_helper_from_source("_apply_paper_portfolio", namespace)
     res = {

@@ -17,6 +17,28 @@ def _signal_suffix(market: str) -> str:
     return "_top20_lgb158.csv" if market == "csi1000" else f"_top20_lgb158_{market}.csv"
 
 
+def _paper_codes(path: Path, day: str, market: str):
+    try:
+        paper = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(paper, dict) or paper.get("usage_date") != day or paper.get("market") != market:
+        return None
+    positions = paper.get("positions")
+    pending = paper.get("pending_orders") or {}
+    if not isinstance(positions, dict) or not isinstance(pending, dict):
+        return None
+    symbols = list(positions)
+    for side in ("buy", "sell"):
+        orders = pending.get(side, [])
+        if not isinstance(orders, list):
+            return None
+        symbols.extend(orders)
+    if any(not isinstance(code, str) or not re.fullmatch(r"(SH|SZ|BJ)[0-9]{6}", code) for code in symbols):
+        return None
+    return {symbol[2:] for symbol in symbols}
+
+
 def build_index(signals: Path, market: str = "csi1000", *, version: int = 2) -> dict:
     suffix = _signal_suffix(market)
     pattern = re.compile(rf"^(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(suffix)}$")
@@ -62,21 +84,31 @@ def build_index(signals: Path, market: str = "csi1000", *, version: int = 2) -> 
                 name_lookup[code] = name
 
     names = {}
+    market_suffix = "" if market == "csi1000" else f"_{market}"
     visible_dates = dates[:24] if version == 1 else dates
     for day in visible_dates:
+        ranking = set()
         with (signals / (day + suffix)).open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
                 instrument = row.get("instrument", "")
                 if re.fullmatch(r"(SH|SZ|BJ)\d{6}", instrument):
-                    code = instrument[2:]
-                    if code in name_lookup:
-                        names[code] = name_lookup[code]
+                    ranking.add(instrument[2:])
+        paper = _paper_codes(signals / f"{day}_paper_portfolio{market_suffix}.json", day, market)
+        required = ranking | (paper or set())
+        names.update({code: name_lookup[code] for code in required if code in name_lookup})
+        if version == 2 and day == visible_dates[0]:
+            missing = sorted(required - name_lookup.keys())
+            coverage = "unavailable" if paper is None else f"{len(paper & name_lookup.keys())}/{len(paper)}"
+            print(
+                f"[names] market={market} usage={day} ranking={len(ranking & name_lookup.keys())}/{len(ranking)} "
+                f"paper={coverage} missing={len(missing)} codes={','.join(missing) or '-'}",
+                flush=True,
+            )
     index = {"version": version, "dates": dates, "names": dict(sorted(names.items()))}
     if version == 1:
         return index
 
     backfill_dates = []
-    market_suffix = "" if market == "csi1000" else f"_{market}"
     for day in dates:
         metadata_path = signals / f"{day}_mvp_metadata{market_suffix}.json"
         try:

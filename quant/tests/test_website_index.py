@@ -60,6 +60,28 @@ def test_index_only_includes_published_csi1000_dates_and_required_names(tmp_path
     assert json.loads(legacy_output.read_text()) == {"version": 1, "dates": index["dates"], "names": index["names"]}
 
 
+def test_name_coverage_includes_off_ranking_holdings_and_pending_orders(tmp_path, capsys):
+    day = "2026-12-18"
+    write_signal(tmp_path, day, ["SH600000", "SZ000001"])
+    (tmp_path / "code_name_map.csv").write_text("code,name\n600000,榜单\n000001,<bad>\n000002,持仓\n000003,待买\n")
+    paper = {
+        "usage_date": day,
+        "market": "csi1000",
+        "positions": {"SZ000002": {}, "SZ000004": {}},
+        "pending_orders": {"buy": ["SZ000003"], "sell": ["SZ000004"]},
+    }
+    path = tmp_path / f"{day}_paper_portfolio.json"
+    path.write_text(json.dumps(paper))
+    for version in (1, 2):
+        assert build_index(tmp_path, version=version)["names"] == {"600000": "榜单", "000002": "持仓", "000003": "待买"}
+    log = capsys.readouterr().out
+    assert log.count("[names]") == 1
+    assert "ranking=1/2 paper=2/3 missing=2 codes=000001,000004" in log
+    path.write_text(json.dumps({**paper, "market": "csi500"}))
+    assert build_index(tmp_path)["names"] == {"600000": "榜单"}
+    assert "paper=unavailable" in capsys.readouterr().out
+
+
 def test_index_keeps_one_calendar_year_and_its_previous_comparison(tmp_path):
     day = date(2024, 2, 29)
     for _ in range(370):

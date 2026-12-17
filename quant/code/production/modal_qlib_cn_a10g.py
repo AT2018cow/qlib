@@ -1318,6 +1318,7 @@ def _apply_paper_portfolio(
     lineage: str = "canonical",
     verified_calendar=None,
     ranking_only: bool = False,
+    name_snapshots=None,
 ) -> dict:
     """Propose the next persistent paper state without committing it.
 
@@ -1416,7 +1417,8 @@ def _apply_paper_portfolio(
         # explicit reference-mode fallback; bad schemas/empty source still fail.
         # Both paths require a real same-day preopen decision, never backdating.
         require_reference_preopen(usage_date, signal_data_date=res["date"])
-        st_risk = _current_st_risk_snapshot(sorted(set(pp.positions).union(s for s, _ in res["ranking_full"])))
+        instruments = sorted(set(pp.positions).union(s for s, _ in res["ranking_full"]))
+        st_risk = _current_st_risk_snapshot(instruments, name_snapshots=name_snapshots)
         if st_risk["status"] == "SOURCE_SNAPSHOT_AVAILABLE":
             st_risk["date"] = usage_date
             st_risk["signal_data_date"] = res["date"]
@@ -3995,7 +3997,7 @@ def _load_latest_to_local():
 from github_config import GITHUB_REPO, SIGNAL_BRANCH
 
 
-def _current_st_risk_snapshot(instruments: list[str]) -> dict:
+def _current_st_risk_snapshot(instruments: list[str], *, name_snapshots=None) -> dict:
     """Best-effort current risk-warning snapshot; never masquerades as fill certification.
 
     The canonical strategy is frozen, so this observation does NOT add a new ST
@@ -4082,7 +4084,11 @@ def _current_st_risk_snapshot(instruments: list[str]) -> dict:
         st_rows = frame[names.str.contains("ST", na=False)]
         if st_rows.empty:
             raise RuntimeError("backup ST source returned no ST rows")
-        return sorted({_normalize_code(value) for value in st_rows[code_col].tolist()})
+        codes = sorted({_normalize_code(value) for value in st_rows[code_col].tolist()})
+        # Keep display data local to this cycle, outside risk metadata and paper state.
+        if name_snapshots is not None:
+            name_snapshots.append((frame, code_col, name_col))
+        return codes
 
     sources = [(primary_source, _primary_codes)]
     if getattr(ak, "stock_zh_a_spot_tx", None) is not None:
@@ -4614,7 +4620,9 @@ def _seal_pages_inputs(marker, journal, record):
         _, existing = public_store.read_snapshot(public_store.ROOT, session, usage)
         name_map = existing.get(public_store.NAME_MAP)
     except FileNotFoundError:
-        name_map = path.read_text() if path.is_file() else None
+        from name_map_sync import read_cached_names
+
+        name_map = read_cached_names(path).text
     frozen = public_store.append_day(
         public_store.ROOT, session, usage, provider.removeprefix("sha256:"), release,
         {Path(path).name: value for path, value in files.items()}, nav, name_map=name_map,
@@ -5307,6 +5315,7 @@ def _run_daily_signal_cycle(
     # has passed.  State is proposed now but persisted only after immutable
     # GitHub publication succeeds.
     paper_proposals = {}
+    name_snapshots = []
     paper_enabled = cal is not None and signal_date in cal
     if not paper_enabled:
         print("[cron] ⚠️ 交易日历不可确认，排名按既有 fail-open 规则发布，但 paper orders/state 不推进")
@@ -5328,6 +5337,7 @@ def _run_daily_signal_cycle(
             lineage=CANONICAL_PAPER_LINEAGE,
             verified_calendar=cal,
             ranking_only=ranking_only,
+            name_snapshots=name_snapshots,
         )
         files[f"quant/data/signals/{signal_date}_paper_portfolio.json"] = paper_proposals["csi1000"]["artifact_json"]
 
@@ -5379,6 +5389,7 @@ def _run_daily_signal_cycle(
                 lineage=extra_lineage,
                 verified_calendar=cal,
                 ranking_only=ranking_only,
+                name_snapshots=name_snapshots,
             )
             files[f"quant/data/signals/{signal_date}_paper_portfolio_{extra_mkt}.json"] = paper_proposals[extra_mkt][
                 "artifact_json"
@@ -5437,7 +5448,7 @@ def _run_daily_signal_cycle(
     else:
         _verify_committed_record(record, journal, headers)
 
-    _update_code_name_map(headers)
+    _update_code_name_map(headers, name_snapshots=name_snapshots)
     print(f"[cron] ✅ {signal_date} 三池 canonical 已按 journal 发布并提交")
     return {
         "status": "PUBLISHED_OPERATOR_OVERRIDE" if ranking_only else "PUBLISHED",
@@ -5555,21 +5566,20 @@ def _verify_committed_record(record, journal, headers):
     journal.verify_committed_states(record, current)
 
 
-def _update_code_name_map(headers):
+def _update_code_name_map(headers, *, name_snapshots=()):
     """Daily code->name mapping refresh (R07).
 
     Refresh after committing the signal journal. If the upstream fetch fails
     or times out, keep the cached mapping for the public snapshot.
     """
     from subprocess import TimeoutExpired
+    from name_map_sync import failure_summary, read_cached_names, refresh_names, sync_code_name_map
 
+    path = VOL_ROOT / "public_name_map.csv"
     try:
-        from name_map_sync import fetch_code_name_map, sync_code_name_map
-
-        name_csv, count = fetch_code_name_map()
+        name_csv, count = refresh_names(path, name_snapshots if headers is None else ())
         if headers is None:
-            path = VOL_ROOT / "public_name_map.csv"
-            if not path.is_file() or path.read_text(encoding="utf-8") != name_csv:
+            if not path.is_file() or path.read_bytes() != name_csv.encode("utf-8"):
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(name_csv, encoding="utf-8")
                 tmp.replace(path)
@@ -5606,9 +5616,11 @@ def _update_code_name_map(headers):
         else:
             print("[cron] 名称映射无变化，沿用已有名称表")
     except TimeoutExpired as exc:
-        print(f"[cron] ⚠️ 名称映射抓取超时（{exc.timeout:g} 秒），沿用已有名称表", flush=True)
+        fallback = "沿用已有名称表" if headers is not None else read_cached_names(path).status
+        print(f"[cron] ⚠️ 名称映射抓取超时（{exc.timeout:g} 秒），{fallback}", flush=True)
     except Exception as e:  # pylint: disable=W0703
-        print(f"[cron] ⚠️ 名称映射更新失败，沿用已有名称表（{type(e).__name__}: {e}）", flush=True)
+        fallback = "沿用已有名称表" if headers is not None else read_cached_names(path).status
+        print(f"[cron] ⚠️ 名称映射更新失败，{fallback}（{failure_summary(e)}）", flush=True)
 
 
 @app.function(
