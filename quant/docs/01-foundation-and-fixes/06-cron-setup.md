@@ -29,7 +29,7 @@ U 07:00 `daily_readonly_check`：只读最终核对，不补建或重算
 | 日志 | 如何判断及处理 |
 |---|---|
 | `[overlay] materializing` → `base ready` | 正在加载昨日底座、解析交易日历。进入 `[csindex] fetching` 后才开始下载官方文件。 |
-| `[csindex]` | 按文件查看尝试次数、HTTP 状态或异常类型、等待时间、文件日期及 `cached`。403 停止本文件重试；429、服务端错误和传输异常在原三次尝试上限内退避。服务器要求等待超过 60 秒时结束本次文件请求，留待后续恢复。 |
+| `[csindex]` | 六份文件串行下载，每份最多尝试三次，连接/读取超时分别为 10/120 秒。403 不重试；408、429、服务端错误及传输异常依次等待 15、120 秒。`Retry-After` 不超过 60 秒时取其与本次退避的较大值，超过 60 秒则停止重试。单次 Provider 构建共享 300 秒退避预算（含成分日期回退，不含请求耗时）。`remaining` 为剩余预算；不足时不缩短等待，保留已验证的文件供后续恢复。 |
 | `[sina] checkpoint`、`unsaved_batch`、`[overlay] sina ready` | `checkpoint` 表示已写入行情批次，`unsaved_batch` 表示本批没有可写入的行情。缺日期或有效后复权价格时，错误保留到补齐。429 触发共享冷却；等待会超过批次期限时停止请求。403 不由外层逐股重试重新发起。 |
 | `[overlay] baostock checked`、`BaoStock supplied raw series` | 分别表示补充行情和交叉校验的获取结果、缺失原始行情的补充数量。最终以调整证据检查和 Provider `PASS` 为准。 |
 | `[baostock] history`、`[history]` | 区分已处理、下载失败、超时和通过重建校验的数量。`deadline_exceeded` 只统计有明确超时证据的项目；具体股票和原因见 `PipelineError`。只保留通过重建的历史。停牌跳过标记单独保存，补跑时须再次确认底座日及全部目标日的停牌证据。 |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from datetime import date
 from io import BytesIO
 from typing import Callable
@@ -28,32 +29,42 @@ class CSIndexError(RuntimeError):
     """Raised when the official constituent file is missing or malformed."""
 
 
-def _default_fetch(url: str) -> bytes:
-    """Fetch one CSIndex file with bounded retries.
+@dataclass
+class CSIndexFetcher:
+    """Share one retry sleep budget across sequential files in a provider build."""
 
-    The official OSS host is occasionally slow (observed 60s+ read timeouts
-    from Modal while the same file returned in ~9s locally).  A single hard
-    timeout aborts the whole overlay build, so retry with a longer read
-    timeout before failing closed.
-    """
-    name = url.rsplit("/", 1)[-1]
-    for attempt in range(1, 4):
-        print(f"[csindex] fetching {name} attempt={attempt}/3", flush=True)
-        try:
-            response = requests.get(url, timeout=(10, 120))
-            response.raise_for_status()
-            return response.content
-        except requests.RequestException as exc:
-            response = exc.response
-            status = response.status_code if response is not None else None
-            hint = retry_after_seconds(response.headers.get("Retry-After")) if response is not None else None
-            reason = f"HTTP {status}" if status else type(exc).__name__
-            if attempt == 3 or permanent_client_error(status) or (hint is not None and hint > 60):
-                print(f"[csindex] {name} {reason}; no further retry", flush=True)
-                raise
-            delay = max(5 * attempt, hint or 0)
-            print(f"[csindex] {name} {reason}; retry in {delay:g}s", flush=True)
-            time.sleep(delay)
+    remaining_wait: float = 300
+
+    def __call__(self, url: str) -> bytes:
+        name = url.rsplit("/", 1)[-1]
+        for attempt in range(1, 4):
+            print(f"[csindex] fetching {name} attempt={attempt}/3", flush=True)
+            try:
+                response = requests.get(url, timeout=(10, 120))
+                response.raise_for_status()
+                return response.content
+            except requests.RequestException as exc:
+                response = exc.response
+                status = response.status_code if response is not None else None
+                hint = retry_after_seconds(response.headers.get("Retry-After")) if response is not None else None
+                reason = f"HTTP {status}" if status else type(exc).__name__
+                if attempt == 3 or permanent_client_error(status) or (hint is not None and hint > 60):
+                    print(f"[csindex] {name} {reason}; no further retry", flush=True)
+                    raise
+                delay = max((15, 120)[attempt - 1], hint or 0)
+                if delay > self.remaining_wait:
+                    print(
+                        f"[csindex] {name} {reason}; insufficient wait budget: "
+                        f"need={delay:g}s remaining={self.remaining_wait:g}s; no further retry",
+                        flush=True,
+                    )
+                    raise
+                self.remaining_wait -= delay
+                print(
+                    f"[csindex] {name} {reason}; retry in {delay:g}s remaining={self.remaining_wait:g}s",
+                    flush=True,
+                )
+                time.sleep(delay)
 
 
 def _as_date(value) -> str:
@@ -123,7 +134,7 @@ def fetch_membership(
     if market not in MARKETS:
         raise CSIndexError(f"unsupported market: {market}")
     symbol, expected = MARKETS[market]
-    fetcher = fetch or _default_fetch
+    fetcher = fetch or CSIndexFetcher()
 
     def download(url, *, weights=False):
         name = url.rsplit("/", 1)[-1]
@@ -194,7 +205,8 @@ def fetch_all_memberships(
     require_weights: bool = True,
     cache: IngestCache | None = None,
 ) -> dict[str, Membership]:
+    fetcher = fetch or CSIndexFetcher()
     return {
-        market: fetch_membership(market, fetch=fetch, require_weights=require_weights, cache=cache)
+        market: fetch_membership(market, fetch=fetcher, require_weights=require_weights, cache=cache)
         for market in markets
     }

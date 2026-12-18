@@ -142,7 +142,10 @@ def test_reject_partial_stale_corrupt_and_expired_checkpoints(tmp_path, files):
     assert list(replies) == []
 
 
-@pytest.mark.parametrize("status,hint,waits", [(403, None, []), (429, "90", []), (429, "12", [12]), (503, None, [5])])
+@pytest.mark.parametrize(
+    "status,hint,waits",
+    [(403, None, []), (429, "90", []), (429, "12", [15]), (429, "60", [60]), (503, None, [15])],
+)
 def test_csindex_retry_policy(monkeypatch, status, hint, waits):
     sleeps, calls = [], []
 
@@ -158,9 +161,62 @@ def test_csindex_retry_policy(monkeypatch, status, hint, waits):
     monkeypatch.setattr(csindex.requests, "get", get)
     monkeypatch.setattr(csindex.time, "sleep", sleeps.append)
     if waits:
-        assert csindex._default_fetch("example.xls") == b"ok"
+        assert csindex.CSIndexFetcher()("example.xls") == b"ok"
     else:
         with pytest.raises(requests.HTTPError):
-            csindex._default_fetch("example.xls")
+            csindex.CSIndexFetcher()("example.xls")
     assert sleeps == waits
     assert len(calls) == len(waits) + 1
+
+
+def test_connection_outage_stops_at_three_attempts(monkeypatch):
+    waits, calls = [], []
+
+    def get(url, *, timeout):
+        calls.append(timeout)
+        raise requests.ConnectTimeout(str(len(calls)))
+
+    monkeypatch.setattr(csindex.requests, "get", get)
+    monkeypatch.setattr(csindex.time, "sleep", waits.append)
+    with pytest.raises(requests.ConnectTimeout, match="^3$"):
+        csindex.fetch_all_memberships()
+    assert calls == [(10, 120)] * 3
+    assert waits == [15, 120]
+
+
+def test_wait_budget_shared_across_markets_and_reentry(files, monkeypatch, capsys):
+    waits, calls = [], []
+
+    def get(url, **kwargs):
+        name = url.rsplit("/", 1)[-1]
+        calls.append(name)
+        if calls.count(name) <= (2 if name.startswith("000300") else 1):
+            raise requests.ConnectionError(name)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = files[name]
+        return response
+
+    monkeypatch.setattr(csindex.requests, "get", get)
+    monkeypatch.setattr(csindex.time, "sleep", waits.append)
+    pipeline = OverlayPipeline(require_weights=True)
+    pipeline._load_memberships(("csi300", "csi500"), "2026-12-15", True)
+    assert waits == [15, 120, 15, 120, 15, 15]
+    with pytest.raises(requests.ConnectionError, match="000852cons"):
+        pipeline._load_memberships(("csi1000",), "2026-12-15", True)
+    assert calls.count("000852cons.xls") == 1 and sum(waits) == 300
+    assert "insufficient wait budget" in capsys.readouterr().out
+    # A new recovery worker gets its own budget.
+    calls.clear()
+    OverlayPipeline()._load_memberships(("csi1000",), "2026-12-15", True)
+    assert calls.count("000852cons.xls") == 2
+
+
+def test_retry_after_cannot_be_shortened_to_fit_budget(monkeypatch):
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "45"
+    monkeypatch.setattr(csindex.requests, "get", lambda *a, **kw: response)
+    monkeypatch.setattr(csindex.time, "sleep", lambda delay: pytest.fail("unexpected retry"))
+    with pytest.raises(requests.HTTPError):
+        csindex.CSIndexFetcher(remaining_wait=30)("example.xls")

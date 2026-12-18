@@ -11,7 +11,7 @@ from data_ingest.adjust import FIELDS, build_rows
 from data_ingest.baostock_source import BaoStockSource
 from data_ingest.cache import IngestCache
 from data_ingest.calendar import read_calendar, resolve_target_dates
-from data_ingest.csindex import fetch_all_memberships
+from data_ingest.csindex import CSIndexFetcher, fetch_all_memberships
 from data_ingest.gate import run_gate
 from data_ingest.history import BackfillError, build_backfill
 from data_ingest.manifest import canonical_json, sha256_text, write_json
@@ -162,7 +162,8 @@ class OverlayPipeline:
     ):
         self.sina = sina or SinaSource()
         self.baostock = baostock or BaoStockSource()
-        self.csindex_fetch = csindex_fetch
+        # The same provider build may re-enter build() for a lagged constituent date.
+        self.csindex_fetch = csindex_fetch or CSIndexFetcher()
         self.calendar_dates = list(calendar_dates) if calendar_dates is not None else None
         self.crosscheck_count = crosscheck_count
         self.require_weights = require_weights
