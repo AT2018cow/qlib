@@ -1,8 +1,8 @@
 # 生产与研究的行情数据 lineage（overlay 引入后）
 
-> 初版：2026-11-11；状态核对：2026-11-12
+> 初版：2026-11-11；状态核对：2026-12-24
 >
-> 适用范围：生产 v26（App commit `1b5ef71ac`）与当前研究入口；部署和验收状态见[生产状态记录](../07-code-review/2026-11-12-production-deployment-status.md)。
+> 适用范围：Daily v8 / Website v7（`438a93827`）与当前研究入口。见[生产验收记录](../07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md)和 [v26 历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
 > 性质：数据源与 lineage 说明，不是新的回测、策略选择或生产切换批准。  
 > 相关文档：
 > - `quant/docs/07-code-review/2026-11-10-overlay-primary-implementation-handoff.md`
@@ -11,6 +11,8 @@
 > - `quant/docs/00-strategy-handbook/STRATEGY_ATLAS.md`
 
 ## 1. 结论摘要
+
+12 月的发布迁移只改变公开产物的保存和分发方式。复现行情仍需对应交易日的 overlay 归档与 PASS 回执。公开 Volume 的榜单、收益和名称表不能替代 Provider。腾讯行情复用于名称展示时，不作为历史价格或官方指数成分证据。
 
 引入 overlay 之后，**生产与研究不是同一条行情 lineage**：
 
@@ -195,3 +197,5 @@ rg -n "archive_path|local_path|provider" quant/code/research/regime_reselection/
 | 2026-11-19 | 本地复审整改覆盖同日证据保留、继承归档校验及逐日补建归档复用 |
 | 2026-11-19 | 两套生产 App 已部署 v30，待自然周期与实际调样生效日验证 |
 | 2026-11-20 | v30 首个自然周期验收通过，实际调样生效日仍待验证 |
+| 2026-12-14 | [实际调样日](../01-foundation-and-fixes/16-rebalance-recovery-20261214.md)拦截滞后名单，取得同日成分并续跑历史回填后发布成功 |
+| 2026-12-24 | 核对 Daily v8 / Website v7：文件续传、退避和公开快照迁移保留生产与研究的原有数据来源边界 |

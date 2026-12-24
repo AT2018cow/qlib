@@ -4,6 +4,8 @@
 
 ---
 
+**生产版本（2026-12-24）**：[quant-v1.6.0 验收记录](docs/07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md) · Daily v8 / Website v7（`438a93827`）。[生产调度与故障排查](docs/01-foundation-and-fixes/06-cron-setup.md) · [人工续跑](docs/01-foundation-and-fixes/16-rebalance-recovery-20261214.md) · [网站交接](docs/04-mvp-and-website/HANDOVER-website.md)
+
 ## 一、目录结构总览
 
 ```text

@@ -1,6 +1,12 @@
 # `quant/docs/` — 研发与生产文档总索引
 
-**生产发布状态（2026-12-09）**
+**生产发布状态（2026-12-24）**
+
+[quant-v1.6.0 验收记录](07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md)：Daily v8 和 Website v7 对应 `438a93827`。12 月 21、22 日自然发布成功；23 日中证读取超时，人工补跑完成，24 日 07:00 巡检通过。策略与账户合同不变。
+
+[调度、发布核验与排障](01-foundation-and-fixes/06-cron-setup.md) · [调样日故障与人工续跑](01-foundation-and-fixes/16-rebalance-recovery-20261214.md) · [网站交接](04-mvp-and-website/HANDOVER-website.md) · [生产与研究数据来源](09-data-source/02-production-vs-research-data-lineage.md)
+
+**历史生产记录（2026-12-09）**
 
 正式榜单和模拟收益归档到 Modal Volume，由 Modal 构建站点并上传 Cloudflare Pages。Daily v3 的首轮自然周期于 12 月 10 日通过验收。旧发布副本已从当前分支移除。[生产调度与验收](01-foundation-and-fixes/06-cron-setup.md) · [归档清单与离线复现](01-foundation-and-fixes/07-publication-archive-inventory-20261209.md)
 

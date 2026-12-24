@@ -1,6 +1,6 @@
 # 每日信号自动运行（当前生产说明）
 
-> `qlib-prod-daily` v3（`6f4335fc0`）于 2026-12-09 部署，为名称表更新设置了总超时。首轮自然周期于 12 月 10 日通过验收。11 月的部署证据见 [v26 历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
+> 截至 2026-12-24，`qlib-prod-daily` v8 和 `qlib-prod-website` v7 均于 12 月 21 日从 `438a93827` 部署。见 [quant-v1.6.0 验收记录](../07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md)及 [11 月历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
 > 生产已切换为 CSI300 / CSI500 / CSI1000 三市场、每市场独立 100 万账户、分市场 TopK/DropN。
 > ChiNext 日更与网页展示继续暂停。部署凭据与私有 workspace 信息不写入公开仓库。
 > 安全边界与凭证加固见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`。
@@ -21,6 +21,8 @@ T 23:00 `daily_postclose_check`：只读核对 T/U receipt 和状态，失败时
 T 23:15 `daily_evening_retry`：需要恢复时只转发至同一 daily_cron，已有主跑则排队
 U 07:00 `daily_readonly_check`：只读最终核对，不补建或重算
 ```
+
+四项定时任务在北京时间周一至周五触发，按交易日历判断是否执行。Website 无独立定时任务。23:15 的恢复时间为到期重训预留运行窗口；19:30 没有自动补跑。若主跑仍在进行，恢复调用在单容器协调器排队。若回执已通过核验，返回 `ALREADY_COMPLETED`，不再计算或推进账户。07:00 只读检查通过后、下一轮 18:00 前是常规部署窗口；避免在同一轮发布与巡检之间改变源码身份。
 
 ## 免费数据源排障速查
 
@@ -93,6 +95,13 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 - `publish_pages` 只读公开卷，用已随 App 部署的代码构建和上传，不克隆仓库，不挂载 Provider 或账户卷。网站保留最近一年及首日比较需要的前一交易日，旧数据留在归档。上传前后核对同一份不可变快照、三个市场的实际文件和 v1/v2 六个日期索引。协调器仅在公网验证通过后把 `DATA_READY` 改为 `COMPLETED`。仅上传失败时，23:15 复验并从冻结快照重传。
 - 上传函数单独引用 `pages-publish`，包含 `CLOUDFLARE_ACCOUNT_ID` 和仅授权 `Cloudflare Pages: Edit` 的 `CLOUDFLARE_API_TOKEN`。两个生产计算入口和巡检不需要 GitHub PAT。现有 Secret 保留至正式验收及回滚窗口结束。
 
+#### 正式站验证与恢复
+
+1. [上传函数](../../code/ops/pages_publication.py)拒绝用较早使用日覆盖更新的公网回执或市场索引。公网回执已与本轮构建一致时跳过上传，仍执行验证。
+2. 部署专属域名可能由 Cloudflare Access 保护，返回登录重定向。保持保护开启。通过 Cloudflare API 检查生产部署 ID、URL 格式、生产环境、`main` 分支、包含构建摘要的提交消息及部署成功状态。
+3. 从正式站读取 `deployment-receipt.json`，比对发布清单、15 个数据文件和 6 个日期索引的摘要。再次查询 API，确认同一部署 ID 及元数据仍有效。仅看到上传成功或页面可打开不足以确认发布完成。
+4. 若信号与网站已完成而 Pages 核验失败，保留 `DATA_READY` 和冻结快照。核对上述三步及最近一次任务状态；通过原协调器恢复，只在需要时上传。不要改写历史快照、重复推进账户或用人工数据绕过验证。以 `COMPLETED` 及随后巡检结果验收。
+
 #### 历史基线和预览
 
 从最后一份已通过旧链路业务验收的 GitHub 提交生成基线。T 为收益估值日，U 为榜单使用日。先准备 SHA 固定的源文件清单、原始 Git 数据压缩包和完整基线 JSON，在本机留一份独立备份。基线必须覆盖切换前最后一次生产，不可漏掉并发 cron 新写入的日期。
@@ -132,5 +141,7 @@ env QLIB_DEPLOY_PROFILE="$QLIB_DEPLOY_PROFILE" .venv/bin/modal deploy \
 - 本次切换不移除 Git 旧数据。继续沿用相同的 Provider、策略、账户合同与网站续算身份。App 部署成功及首次新链路自然运行分开验收。
 
 #### 2026-12-09 部署后验收
+
+当时的 Daily v3（`6f4335fc0`）为名称表更新设置了总超时。
 
 12 月 9 日 18:00 自然主跑于 18:21:30 写入 `COMPLETED` 回执，完成当日估值和 12 月 10 日榜单发布。23:00 巡检返回 `OK`，23:15 返回 `ALREADY_COMPLETED` 并跳过补跑，12 月 10 日 07:00 巡检返回 `OK`。公开 Volume 快照、前序摘要、Pages 回执以及公网 15 个三市场榜单和收益文件、6 个日期索引均核对一致。信号已提交到 Volume，发布回执中的 GitHub 提交字段为空。验收通过后按清单移除了当前分支上的旧发布副本。
