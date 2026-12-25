@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daily_pipeline import DailyPipelineError, run_daily_pipeline
+from daily_pipeline import AlertContext, DailyPipelineError, PublicationAlert, run_daily_pipeline
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,9 +124,10 @@ def test_actual_cron_checks_website_after_signal_fast_path(tmp_path, monkeypatch
     _committed_journal(tmp_path, usage_date)
     marker_path = tmp_path / "postclose_status" / f"{usage_date}.json"
     if signal_status == "SKIPPED_STALE_DATA":
-        with pytest.raises(DailyPipelineError) as caught:
+        with pytest.raises(PublicationAlert, match="P1.*信号未完成、网站收益成功") as caught:
             production.daily_cron.local()
-        result = {"stages": caught.value.stages}
+        assert isinstance(caught.value.__cause__, DailyPipelineError)
+        result = {"stages": caught.value.__cause__.stages}
         assert result["stages"]["signals"]["status"] == "INCOMPLETE_STALE_DATA"
         failed = json.loads(marker_path.read_text())
         assert failed["status"] == "FAILED"
@@ -244,7 +245,7 @@ def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(t
         assert snapshot_sha256 == "f" * 64
         if "upload" not in stages:
             stages.append("upload")
-            raise OSError("Pages upload failed")
+            raise TimeoutError("Pages upload failed")
         stages.append("upload")
         return {"status": "PUBLISHED", "deployment_id": "deploy", "release": {"commit": "c" * 40}}
 
@@ -252,10 +253,12 @@ def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(t
     monkeypatch.setattr(production, "_run_daily_signal_cycle", signals)
     monkeypatch.setattr(production, "_update_website_returns", website)
     monkeypatch.setattr(production, "publish_pages", SimpleNamespace(remote=upload))
-    with pytest.raises(OSError, match="Pages upload failed"):
+    with pytest.raises(PublicationAlert, match="Pages 请求超时") as caught:
         production.daily_cron.local()
+    assert isinstance(caught.value.__cause__, TimeoutError)
     path = tmp_path / "postclose_status" / f"{usage}.json"
     assert json.loads(path.read_text())["status"] == "DATA_READY"
+    assert json.loads(path.read_text())["retryable_pages"] is True
 
     def verify_data(marker, session_date, usage_date, *, verify_pages):
         assert marker["status"] == "DATA_READY" and (session_date, usage_date) == (session, usage)
@@ -269,6 +272,7 @@ def test_pages_failure_preserves_data_receipt_and_retry_runs_only_the_uploader(t
     assert "名称映射抓取超时（75 秒），沿用已有名称表" in capsys.readouterr().out
     marker = json.loads(path.read_text())
     assert marker == result["marker"]
+    assert "retryable_pages" not in marker
     assert marker["status"] == "COMPLETED"
     assert marker["stages"]["pages"] == "SUCCEEDED"
 
@@ -417,16 +421,75 @@ def test_postclose_check_fails_closed_when_marker_is_missing(tmp_path, monkeypat
     session_date, usage_date = _fixed_postclose(monkeypatch)
     monkeypatch.setattr(production, "VOL_ROOT", tmp_path)
     monkeypatch.setattr(production, "vol", SimpleNamespace(reload=lambda: None, commit=lambda: None))
-    with pytest.raises(RuntimeError, match="marker .* is missing"):
+    with pytest.raises(PublicationAlert, match="P1.*未找到发布回执") as caught:
         production.daily_postclose_check.local()
+    assert "is missing" in str(caught.value.__cause__)
     marker = tmp_path / "postclose_status" / f"{usage_date}.json"
     marker.parent.mkdir(parents=True)
     marker.write_text(json.dumps({"schema_version": 2, "status": "RUNNING"}))
     monkeypatch.setattr(
         production, "_postclose_marker_valid", lambda *args, **kwargs: (False, "marker is not COMPLETED")
     )
-    with pytest.raises(RuntimeError, match="incomplete"):
+    with pytest.raises(PublicationAlert, match="P1.*发布回执检查失败") as caught:
         production.daily_postclose_check.local()
+    assert "incomplete" in str(caught.value.__cause__)
+
+
+@pytest.mark.parametrize("retryable,usage_match,level", [(True, True, "P2"), (False, True, "P1"), (True, False, "P1")])
+def test_evening_alert_requires_transient_failure_and_matching_dates(tmp_path, monkeypatch, retryable, usage_match, level):
+    from datetime import datetime
+    import daily_pipeline
+    import modal_qlib_cn_a10g as production
+
+    session, usage = _fixed_postclose(monkeypatch)
+    monkeypatch.setattr(daily_pipeline, "datetime", SimpleNamespace(now=lambda tz: datetime(2026, 11, 10, 23, tzinfo=tz)))
+    monkeypatch.setattr(production, "PAGES_DIRECT_ENABLED", True)
+    monkeypatch.setattr(production, "VOL_ROOT", tmp_path)
+    for name in ("vol", "public_volume_readonly"):
+        monkeypatch.setattr(production, name, SimpleNamespace(reload=lambda: None))
+    marker = {
+        "schema_version": 2, "status": "DATA_READY", "session_date": session, "usage_date": usage,
+        "provider_calendar_end": session, "website_latest_date": session,
+        "journal_signal_date": usage if usage_match else session,
+        "stages": {"signals": "SUCCEEDED", "website": "SUCCEEDED"}, "retryable_pages": retryable,
+    }
+    path = tmp_path / "postclose_status" / f"{usage}.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(marker))
+    with pytest.raises(PublicationAlert, match=level) as caught:
+        production.daily_postclose_check.local()
+    assert ("DATA_READY" in str(caught.value)) == usage_match
+    assert json.loads(path.read_text()) == marker
+
+
+def test_notification_severity_and_deadline():
+    from datetime import datetime
+    from urllib.error import HTTPError
+    from requests.exceptions import ReadTimeout
+    from pages_publication import PendingManifestError
+
+    now = datetime(2026, 12, 24, 23, 0)
+    alert = AlertContext("NATURAL_SCHEDULE", "行情构建", "2026-12-24", "2026-12-25")
+    timeout = ReadTimeout(request=SimpleNamespace(url="https://example.org/000905cons.xls"))
+    assert "P2 可等待23:15自动恢复] 中证 000905cons.xls" in alert.summary(timeout, now)
+    alert.stage = "Pages 发布"
+    alert.data_ready = True
+    exc = PendingManifestError("old")
+    assert alert.summary(exc, now).startswith("[P2")
+    assert alert.summary(exc, now.replace(minute=15)).startswith("[P1")
+    assert alert.summary(exc, now.replace(day=25, hour=0)).startswith("[P1")
+    for error in (HTTPError("", 403, "", {}, None), ValueError("public file differs"), OSError("unknown")):
+        assert alert.summary(error, now).startswith("[P1")
+    alert.origin = "EVENING_CHECK"
+    alert.stage = "发布回执检查"
+    assert alert.summary(exc, now).startswith("[P1")
+    alert.retryable_pages = True
+    assert alert.summary(exc, now).startswith("[P2")
+    for origin, advice in (("SCHEDULED_RECOVERY", "仅巡检"), ("MORNING_CHECK", "开盘前")):
+        alert.origin = origin
+        text = alert.summary(exc, now)
+        assert text.startswith("[P1") and advice in text and "DATA_READY" in text
+        assert str(pickle.loads(pickle.dumps(PublicationAlert(text)))) == text
 
 
 def test_postclose_check_returns_ok_only_after_full_readonly_verification(tmp_path, monkeypatch):

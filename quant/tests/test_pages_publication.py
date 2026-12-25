@@ -121,6 +121,45 @@ def test_public_match_alone_cannot_confirm_production(tmp_path, monkeypatch, def
         pages.upload_site(tmp_path, release, preview=False, env={}, account="", token="")
 
 
+@pytest.mark.parametrize("stale,budget", [(0, 600), (5, 600), (6, 600), (6, 62)])
+def test_manifest_retry_window(tmp_path, monkeypatch, capsys, stale, budget):
+    release = {"usage_date": USAGE, "build_sha256": DIGEST}
+    old = {"usage_date": SESSION, "build_sha256": "a" * 64, "private": "never-log-this"}
+    reads = iter([release] + [old] * stale + [release])
+    sleeps = []
+    verified = []
+    monkeypatch.setattr(pages, "_canonical", lambda *args: canonical_deployment())
+    monkeypatch.setattr(pages, "_read_release", lambda base: next(reads))
+    monkeypatch.setattr(pages, "_read", lambda url: b'{"dates": []}')
+    monkeypatch.setattr(pages, "_verify_public", lambda r, base: verified.append(r))
+    monkeypatch.setattr(pages.time, "sleep", sleeps.append)
+    monkeypatch.setattr(pages.time, "monotonic", lambda: sum(sleeps))
+
+    def upload():
+        return pages.upload_site(tmp_path, release, preview=False, env={}, account="", token="", deadline=budget)
+
+    if stale == 6:
+        with pytest.raises(pages.PendingManifestError):
+            upload()
+        assert not verified
+    else:
+        assert upload()["status"] == "PUBLISHED"
+        assert verified == [release]
+    assert sleeps == ([5, 10, 20, 40, 60][:stale] if budget == 600 else [])
+    log = capsys.readouterr().out
+    if stale:
+        assert f"expected_date={USAGE} actual_date={SESSION}" in log and "never-log-this" not in log
+    if budget == 62:
+        assert "insufficient_time" in log
+
+
+@pytest.mark.parametrize("day", [USAGE, "2026-12-09", "invalid"])
+def test_conflicting_manifest_is_not_pending(day):
+    with pytest.raises(ValueError) as error:
+        pages._verify_manifest({"usage_date": USAGE, "build_sha256": DIGEST}, {"usage_date": day})
+    assert not isinstance(error.value, pages.PendingManifestError)
+
+
 @pytest.mark.parametrize("preview", [False, True])
 def test_pages_first_upload_and_lost_response_recovery(tmp_path, monkeypatch, preview):
     payloads = {}

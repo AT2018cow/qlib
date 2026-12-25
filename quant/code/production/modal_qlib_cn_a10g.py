@@ -56,7 +56,7 @@ from qlib_runtime import (
     latest_trading_day as _latest_trading_day,
     load_and_patch_cfg as _runtime_load_and_patch_cfg,
 )
-from daily_pipeline import MAIN_TIMEOUT_SECONDS, BACKUP_TIMEOUT_SECONDS, SIGNAL_WORKER_TIMEOUT_SECONDS
+from daily_pipeline import AlertContext, MAIN_TIMEOUT_SECONDS, BACKUP_TIMEOUT_SECONDS, SIGNAL_WORKER_TIMEOUT_SECONDS
 from pages_publication import UPLOAD_TIMEOUT_SECONDS, verify_publish_receipt
 import publication_volume as public_store
 from qlib_audit_fixes import read_trading_calendar, purge_cfg_splits
@@ -4631,16 +4631,32 @@ def _seal_pages_inputs(marker, journal, record):
     return frozen
 
 
-def _complete_pages(marker, status_path):
+def _complete_pages(marker, status_path, alert):
     import time
 
     session_date = marker["session_date"]
     usage_date = marker["usage_date"]
     provider_digest = _asset_digest(marker["provider"]["digest"]).removeprefix("sha256:")
-    pages = publish_pages.remote(
-        session_date, usage_date, provider_digest, signal_files_sha256=marker["signal"]["files_sha256"],
-        snapshot_sha256=marker["public_snapshot"]["digest"],
-    )
+    alert.data_ready = marker.get("status") == "DATA_READY"
+    # Never let the evening check downgrade a credential or integrity failure
+    # just because the business data had already been frozen.
+    if marker.get("retryable_pages"):
+        alert.stage = "清除上次发布告警标记"
+        marker = dict(marker)
+        marker.pop("retryable_pages")
+        _write_preopen_marker(status_path, marker)
+    alert.stage = "Pages 发布"
+    try:
+        pages = publish_pages.remote(
+            session_date, usage_date, provider_digest, signal_files_sha256=marker["signal"]["files_sha256"],
+            snapshot_sha256=marker["public_snapshot"]["digest"],
+        )
+    except Exception as exc:
+        if alert.data_ready and alert.diagnosis(exc)[1]:
+            alert.stage = "记录发布故障"
+            _write_preopen_marker(status_path, {**marker, "retryable_pages": True})
+            alert.stage = "Pages 发布"
+        raise
     if pages.get("status") != "PUBLISHED":
         raise RuntimeError("Pages upload returned no verified production receipt")
     completed = {
@@ -4650,6 +4666,7 @@ def _complete_pages(marker, status_path):
         "stages": {**marker["stages"], "pages": "SUCCEEDED"},
         "completed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    alert.stage = "写入最终发布回执"
     _write_preopen_marker(status_path, completed)
     release = pages["release"]
     print(f"[cron] {usage_date} public Pages verified at {release.get('build_sha256')}", flush=True)
@@ -4702,6 +4719,7 @@ def _run_preopen_cycle(
     refresh_provider: bool = False,
     *,
     invocation_origin: str,
+    alert: AlertContext,
 ):
     """Single serialized T-close -> U-open publication coordinator.
 
@@ -4732,6 +4750,8 @@ def _run_preopen_cycle(
     if dates is None:
         return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
     session_date, usage_date = dates
+    alert.session, alert.usage = dates
+    alert.stage = "生产快照及回执检查"
     release_sha = _code_source_sha()
     status_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
     vol.reload()
@@ -4747,7 +4767,7 @@ def _run_preopen_cycle(
         if valid:
             if PAGES_DIRECT_ENABLED:
                 print(f"[cron] {usage_date} data receipts verified; checking Pages without recalculation", flush=True)
-                return {"status": "COMPLETED", "marker": _complete_pages(prior, status_path)}
+                return {"status": "COMPLETED", "marker": _complete_pages(prior, status_path, alert)}
             print(f"[cron] postclose marker verified ({reason}); retry skipped", flush=True)
             return {
                 "status": "ALREADY_COMPLETED",
@@ -4757,6 +4777,7 @@ def _run_preopen_cycle(
             }
         print(f"[cron] postclose marker not sufficient ({reason}); continuing recovery", flush=True)
 
+    alert.stage = "行情构建"
     provider = ensure_overlay.remote(session_date, refresh_memberships=refresh_provider)
     if provider.get("status") not in ("PUBLISHED", "EXISTS", "SEALED"):
         raise RuntimeError(f"provider stage returned no PASS receipt: {provider}")
@@ -4765,6 +4786,7 @@ def _run_preopen_cycle(
         flush=True,
     )
 
+    alert.stage = "信号及网站收益计算"
     sampler = ResourceSampler(interval=2.0)
     sampler.start()
     try:
@@ -4799,6 +4821,7 @@ def _run_preopen_cycle(
         raise
     resources = sampler.stop()
 
+    alert.stage = "账户日志及公开快照核对"
     storage = FilesystemStorage(VOL_ROOT, reload_fn=vol.reload, commit_fn=vol.commit)
     journal = PublicationJournal(storage)
     record = journal.load(usage_date)
@@ -4872,7 +4895,7 @@ def _run_preopen_cycle(
         marker["public_snapshot"] = _seal_pages_inputs(marker, journal, record)
     _write_preopen_marker(status_path, marker)
     if PAGES_DIRECT_ENABLED:
-        marker = _complete_pages(marker, status_path)
+        marker = _complete_pages(marker, status_path, alert)
     print(f"[cron] ✅ {usage_date} publication receipts verified and postclose marker written", flush=True)
     return {**result, "marker": marker, "provider": provider}
 
@@ -4923,24 +4946,28 @@ def daily_cron(
         data_asof_override=data_asof_override,
         refresh_provider=refresh_provider,
     )
-    return _run_preopen_cycle(
-        allow_lag,
-        signal_date_override=signal_date_override,
-        data_asof_override=data_asof_override,
-        refresh_provider=refresh_provider,
-        invocation_origin=origin,
-    )
+    with AlertContext(origin) as alert:
+        return _run_preopen_cycle(
+            allow_lag,
+            signal_date_override=signal_date_override,
+            data_asof_override=data_asof_override,
+            refresh_provider=refresh_provider,
+            invocation_origin=origin,
+            alert=alert,
+        )
 
 
-def _readonly_verify(session_date: str, usage_date: str):
+def _readonly_verify(session_date: str, usage_date: str, alert: AlertContext):
     """Shared no-secret/no-write verification for 23:00 and next-day 07:00."""
     import json
 
+    alert.stage = "发布回执检查"
     marker_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
     vol.reload()
     if PAGES_DIRECT_ENABLED:
         public_volume_readonly.reload()
     if not marker_path.is_file():
+        alert.stage = "发布回执缺失"
         raise RuntimeError(
             f"[alert] postclose marker {usage_date} is missing "
             f"(session_date={session_date}, usage_date={usage_date})"
@@ -4951,6 +4978,15 @@ def _readonly_verify(session_date: str, usage_date: str):
         raise RuntimeError(f"[alert] postclose marker {usage_date} is unreadable: {exc}") from exc
     valid, reason = _postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
     if not valid:
+        # Report only what the marker actually records; do not launch extra verification calls.
+        alert.data_ready = (
+            PAGES_DIRECT_ENABLED and isinstance(marker, dict) and marker.get("schema_version") == 2
+            and marker.get("status") == "DATA_READY" and marker.get("session_date") == session_date
+            and marker.get("usage_date") == usage_date and marker.get("provider_calendar_end") == session_date
+            and marker.get("website_latest_date") == session_date and marker.get("journal_signal_date") == usage_date
+            and marker.get("stages") == {"signals": "SUCCEEDED", "website": "SUCCEEDED"}
+        )
+        alert.retryable_pages = alert.data_ready and marker.get("retryable_pages") is True
         raise RuntimeError(
             f"[alert] postclose publication incomplete for usage_date={usage_date} "
             f"session_date={session_date}: {reason}"
@@ -4989,12 +5025,14 @@ def daily_postclose_check():
 
     from daily_pipeline import resolve_postclose_dates
 
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    dates = resolve_postclose_dates(_trading_days(), now=now)
-    if dates is None:
-        return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
-    session_date, usage_date = dates
-    return _readonly_verify(session_date, usage_date)
+    with AlertContext("EVENING_CHECK") as alert:
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        dates = resolve_postclose_dates(_trading_days(), now=now)
+        if dates is None:
+            return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
+        session_date, usage_date = dates
+        alert.session, alert.usage = dates
+        return _readonly_verify(session_date, usage_date, alert)
 
 
 @app.function(
@@ -5018,35 +5056,39 @@ def daily_evening_retry():
 
     from daily_pipeline import resolve_postclose_dates
 
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    dates = resolve_postclose_dates(_trading_days(), now=now)
-    if dates is None:
-        return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
-    session_date, usage_date = dates
-    if PAGES_DIRECT_ENABLED:
-        public_volume_readonly.reload()
-    marker_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
-    if marker_path.is_file():
-        try:
-            marker = json.loads(marker_path.read_text())
-        except Exception:
-            marker = None
-        valid, reason = _postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
-        if valid:
-            print(f"[cron] postclose already complete for {usage_date} ({reason}); retry skipped", flush=True)
-            return {
-                "status": "ALREADY_COMPLETED",
-                "session_date": session_date,
-                "usage_date": usage_date,
-            }
-        print(f"[cron] postclose marker not sufficient ({reason}); queueing recovery", flush=True)
-    return daily_cron.remote(
-        allow_lag=False,
-        signal_date_override=usage_date,
-        data_asof_override=session_date,
-        refresh_provider=True,
-        invocation_origin="SCHEDULED_RECOVERY",
-    )
+    with AlertContext("SCHEDULED_RECOVERY") as alert:
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        dates = resolve_postclose_dates(_trading_days(), now=now)
+        if dates is None:
+            return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": now.date().isoformat()}
+        session_date, usage_date = dates
+        alert.session, alert.usage = dates
+        alert.stage = "自动恢复回执检查"
+        if PAGES_DIRECT_ENABLED:
+            public_volume_readonly.reload()
+        marker_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
+        if marker_path.is_file():
+            try:
+                marker = json.loads(marker_path.read_text())
+            except Exception:
+                marker = None
+            valid, reason = _postclose_marker_valid(marker, session_date, usage_date, verify_github=False)
+            if valid:
+                print(f"[cron] postclose already complete for {usage_date} ({reason}); retry skipped", flush=True)
+                return {
+                    "status": "ALREADY_COMPLETED",
+                    "session_date": session_date,
+                    "usage_date": usage_date,
+                }
+            print(f"[cron] postclose marker not sufficient ({reason}); queueing recovery", flush=True)
+        alert.stage = "自动恢复协调器调用"
+        return daily_cron.remote(
+            allow_lag=False,
+            signal_date_override=usage_date,
+            data_asof_override=session_date,
+            refresh_provider=True,
+            invocation_origin="SCHEDULED_RECOVERY",
+        )
 
 
 @app.function(
@@ -5071,12 +5113,14 @@ def daily_readonly_check():
 
     from daily_pipeline import resolve_check_dates
 
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    dates = resolve_check_dates(_trading_days(), now=now)
-    if dates is None:
-        return {"status": "SKIPPED_NON_TRADING_DAY", "usage_date": now.date().isoformat()}
-    session_date, usage_date = dates
-    return _readonly_verify(session_date, usage_date)
+    with AlertContext("MORNING_CHECK") as alert:
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        dates = resolve_check_dates(_trading_days(), now=now)
+        if dates is None:
+            return {"status": "SKIPPED_NON_TRADING_DAY", "usage_date": now.date().isoformat()}
+        session_date, usage_date = dates
+        alert.session, alert.usage = dates
+        return _readonly_verify(session_date, usage_date, alert)
 
 
 def _update_website_returns(expected_provider_end: str | None = None):

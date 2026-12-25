@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime
+from urllib.error import HTTPError, URLError
+from zoneinfo import ZoneInfo
 
-from pages_publication import UPLOAD_TIMEOUT_SECONDS
+from pages_publication import UPLOAD_TIMEOUT_SECONDS, PendingManifestError
 
 SIGNAL_WORKER_TIMEOUT_SECONDS = 90 * 60
 # CSI1000 full replay can exceed 60 minutes on a cold source identity.
@@ -16,6 +19,95 @@ MAIN_TIMEOUT_SECONDS = (
     3 * SIGNAL_WORKER_TIMEOUT_SECONDS + WEBSITE_STAGE_TIMEOUT_SECONDS + UPLOAD_TIMEOUT_SECONDS + 30 * 60
 )
 BACKUP_TIMEOUT_SECONDS = 2 * MAIN_TIMEOUT_SECONDS + 30 * 60
+
+
+class PublicationAlert(RuntimeError):
+    """Operator-facing exception for Modal scheduled failure notifications."""
+
+
+@dataclass
+class AlertContext:
+    """Track the current invocation's stage and recovery options for failure messages."""
+
+    origin: str
+    stage: str = "交易日历及日期检查"
+    session: str = ""
+    usage: str = ""
+    data_ready: bool = False
+    retryable_pages: bool = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, exc, traceback):
+        if not isinstance(exc, Exception) or isinstance(exc, PublicationAlert):
+            return False
+        raise PublicationAlert(self.summary(exc, datetime.now(ZoneInfo("Asia/Shanghai")))) from exc
+
+    def diagnosis(self, exc):
+        """Only explicitly recognized recoverable conditions can be P2."""
+        from requests.exceptions import Timeout
+
+        if self.stage == "行情构建":
+            if isinstance(exc, Timeout):
+                url = getattr(getattr(exc, "request", None), "url", "") or ""
+                file = re.search(r"/(\d{6}(?:cons|closeweight)\.xls)\b", url)
+                source = f"中证 {file[1]}" if file else "行情源"
+                return f"{source}请求超时，行情构建未完成", True
+            if str(exc).startswith("rebalance ") and "requires current official constituent files" in str(exc):
+                return "调样日官方成分日期不符，需核对当日名单", False
+            if str(exc).startswith("overlay gate failed"):
+                return "行情质量检查未通过，请核对 Provider 证据", False
+        if self.stage == "Pages 发布":
+            if str(exc).startswith("Cloudflare Pages credentials"):
+                return "Cloudflare 凭据配置异常，请检查发布权限", False
+            if isinstance(exc, PendingManifestError):
+                return "公网发布清单缺失或仍为旧日期", True
+            if isinstance(exc, HTTPError):
+                return f"Pages 请求 HTTP {exc.code}", exc.code in (408, 429) or 500 <= exc.code < 600
+            if isinstance(exc, (TimeoutError, ConnectionResetError)) or (
+                isinstance(exc, URLError) and isinstance(exc.reason, (TimeoutError, ConnectionResetError))
+            ):
+                return "Pages 请求超时或连接重置", True
+            if str(exc).startswith("public release manifest does not match"):
+                return "公网清单与目标构建不一致，请核对日期和摘要", False
+            if str(exc).startswith("public file differs"):
+                return "公网文件摘要不一致，请核对冻结快照", False
+        if isinstance(exc, DailyPipelineError):
+            results = []
+            for key, label in (("signals", "信号"), ("website", "网站收益")):
+                ok = exc.stages.get(key, {}).get("status") == "SUCCEEDED"
+                results.append(label + ("成功" if ok else "未完成"))
+            return "、".join(results), False
+        if self.stage == "发布回执检查" and self.data_ready:
+            return "数据已就绪，Pages 发布尚未确认", self.retryable_pages
+        if self.stage == "发布回执缺失":
+            return "未找到发布回执，请确认主任务是否仍在运行", False
+        return f"{self.stage}失败", False
+
+    def summary(self, exc, now):
+        diagnosis, transient = self.diagnosis(exc)
+        can_wait = (
+            transient
+            and self.origin in ("NATURAL_SCHEDULE", "EVENING_CHECK")
+            and now.date().isoformat() == self.session
+            and (now.hour, now.minute) < (23, 15)
+        )
+        level = "P2 可等待23:15自动恢复" if can_wait else "P1 立即人工检查"
+        action = "请先核对日志及运行状态，勿重复提交。"
+        if can_wait:
+            action = "今晚23:15将检查并按需恢复，请勿重复提交。"
+        elif self.origin == "SCHEDULED_RECOVERY":
+            action = "23:15自动恢复失败；下一交易日07:00仅巡检，不补跑。请核对运行状态。"
+        elif self.origin == "MORNING_CHECK":
+            action = "07:00最终巡检失败，请在开盘前核对榜单与生产回执。"
+        ready = "；DATA_READY：信号和网站收益已完成" if self.data_ready else ""
+        prefix = {"SCHEDULED_RECOVERY": "23:15自动恢复：", "MORNING_CHECK": "07:00盘前巡检："}.get(self.origin, "")
+        return (
+            f"[{level}] {prefix}{diagnosis}\n"
+            f"行情日={self.session or '待确认'} 榜单日={self.usage or '待确认'}；阶段={self.stage}{ready}\n"
+            f"{action} 异常类型={type(exc).__name__}"
+        )
 
 
 def _iso_session(value, label):

@@ -22,6 +22,14 @@ PREVIEW_BRANCH = "modal-preview"
 MARKETS = {"csi300": "_csi300", "csi500": "_csi500", "csi1000": ""}
 RELEASE_FILE = "deployment-receipt.json"
 UPLOAD_TIMEOUT_SECONDS = 600
+VERIFY_DELAYS = (5, 10, 20, 40, 60)
+# Two API reads, one manifest and three waves of eight parallel file reads.
+_READ_TIMEOUT = 8
+_VERIFY_RESERVE = 6 * _READ_TIMEOUT + 12
+
+
+class PendingManifestError(ValueError):
+    """The public manifest was absent or still advertised an earlier usage date."""
 
 
 def _sha256(value: bytes) -> str:
@@ -133,7 +141,13 @@ def _read(url, headers=None):
     request = Request(
         url, headers={"Cache-Control": "no-cache", "User-Agent": "Qlib-Pages-Publisher/1.0", **(headers or {})}
     )
-    with urlopen(request, timeout=8) as response:
+    with urlopen(request, timeout=_READ_TIMEOUT) as response:
+        if url.endswith("/" + RELEASE_FILE):
+            print(
+                f"[pages] manifest HTTP={response.status} type={response.headers.get_content_type()} "
+                f"cache={response.headers.get('CF-Cache-Status', '-')} age={response.headers.get('Age', '-')}",
+                flush=True,
+            )
         return response.read()
 
 
@@ -207,11 +221,36 @@ def _read_release(base):
     except HTTPError as exc:
         if exc.code != 404:
             raise
+        print("[pages] manifest HTTP=404", flush=True)
         return None
     # Existing Pages projects serve index.html for unmatched routes without a 404 page.
     if payload.lstrip().lower().startswith(b"<!doctype html>"):
+        print("[pages] manifest returned HTML", flush=True)
         return None
-    return json.loads(payload)
+    manifest = json.loads(payload)
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid public release manifest")
+    return manifest
+
+
+def _verify_manifest(expected, actual):
+    if actual == expected:
+        return
+    day = (actual or {}).get("usage_date")
+    digest = (actual or {}).get("build_sha256")
+    try:
+        valid_day = isinstance(day, str) and date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        valid_day = False
+    short = digest[:12] if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) else "-"
+    detail = (
+        f"public release manifest does not match the uploaded build: expected_date={expected['usage_date']} "
+        f"actual_date={day if valid_day else '-'} expected_build={expected.get('build_sha256', '-')[:12]} "
+        f"actual_build={short}"
+    )
+    if actual is None or (valid_day and short != "-" and day < expected["usage_date"]):
+        raise PendingManifestError(detail)
+    raise ValueError(detail)
 
 
 def _build_message(release):
@@ -234,8 +273,10 @@ def _verify_canonical(current, release):
         raise ValueError("Cloudflare canonical deployment metadata differs from the verified production build")
 
 
-def upload_site(site, release, *, preview, env, account, token):
+def upload_site(site, release, *, preview, env, account, token, deadline=None):
     """Direct Upload with a pinned public readback and no data-date regression."""
+    if deadline is None:
+        deadline = time.monotonic() + UPLOAD_TIMEOUT_SECONDS
     branch = PREVIEW_BRANCH if preview else "main"
     base = f"https://{PREVIEW_BRANCH}.{PROJECT}.pages.dev" if preview else PUBLIC_URL
     _canonical(account, token)  # guard against preview branch becoming production
@@ -270,15 +311,18 @@ def upload_site(site, release, *, preview, env, account, token):
             check=True,
             timeout=120,
         )
-    for attempt in range(6):
+    for attempt in range(1, len(VERIFY_DELAYS) + 2):
         try:
+            stage = "deployment"
             current = {} if preview else _canonical(account, token)
             if not preview:
                 _verify_canonical(current, release)
-            if _read_release(base) != release:
-                raise ValueError("public release manifest does not match the uploaded build")
+            stage = "manifest"
+            _verify_manifest(release, _read_release(base))
+            stage = "files"
             _verify_public(release, base)
             if not preview:
+                stage = "deployment_recheck"
                 confirmed = _canonical(account, token)
                 _verify_canonical(confirmed, release)
                 if confirmed["id"] != current["id"]:
@@ -289,10 +333,28 @@ def upload_site(site, release, *, preview, env, account, token):
                 "deployment_id": current.get("id"),
                 "release": release,
             }
-        except (OSError, ValueError):
-            if attempt == 5:
+        except (OSError, ValueError) as exc:
+            delay = VERIFY_DELAYS[attempt - 1] if attempt <= len(VERIFY_DELAYS) else None
+            remaining = deadline - time.monotonic()
+            reason = type(exc).__name__
+            if isinstance(exc, HTTPError):
+                reason = f"HTTP={exc.code}"
+            elif stage == "manifest" and str(exc).startswith("public release manifest does not match"):
+                reason = str(exc)
+            if delay is None:
+                action = "attempts_exhausted"
+            elif remaining < delay + _VERIFY_RESERVE:
+                action = "insufficient_time"
+            else:
+                action = f"retry_in={delay}s"
+            print(
+                f"[pages] verify={attempt}/{len(VERIFY_DELAYS)+1} stage={stage} reason={reason} "
+                f"remaining={remaining:.1f}s {action}",
+                flush=True,
+            )
+            if delay is None or remaining < delay + _VERIFY_RESERVE:
                 raise
-            time.sleep(4)
+            time.sleep(delay)
 
 
 def publish_pages(
@@ -307,6 +369,7 @@ def publish_pages(
     checkout="/root/pages_checkout",
 ):
     """Build baked code with the read-only Volume snapshot; never fetch data or code from GitHub."""
+    deadline = time.monotonic() + UPLOAD_TIMEOUT_SECONDS
     _check_dates(session_date, usage_date)
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
     token = os.environ["CLOUDFLARE_API_TOKEN"]
@@ -337,4 +400,4 @@ def publish_pages(
             snapshot_sha256=snapshot["digest"],
         )
         (site / RELEASE_FILE).write_text(json.dumps(release, sort_keys=True) + "\n", encoding="utf-8")
-        return upload_site(site, release, preview=preview, env=env, account=account, token=token)
+        return upload_site(site, release, preview=preview, env=env, account=account, token=token, deadline=deadline)
