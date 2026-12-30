@@ -4712,6 +4712,15 @@ def _signal_date_audit_message(signal_date: str, invocation_origin: str) -> str:
     return f"[cron] {event} signal_date={signal_date} origin={origin}"
 
 
+def _provider_failure_files(session_date):
+    """Identify later provider failures without relying on Volume timestamp precision."""
+    folder = VOL_ROOT / "provider_builds" / session_date
+    try:
+        return sorted(p.name for p in folder.iterdir() if p.name.startswith("failed-") and p.suffix == ".json")
+    except FileNotFoundError:
+        return []
+
+
 def _run_preopen_cycle(
     allow_lag: bool = False,
     signal_date_override: str = "",
@@ -4740,6 +4749,17 @@ def _run_preopen_cycle(
 
     invocation_origin = _validate_invocation_origin(invocation_origin)
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    # Only the serialized coordinator owns this advisory state. Invalidate it
+    # before even resolving dates: a later attempt may itself fail at that step.
+    hint = VOL_ROOT / "provider_builds" / "evening_alert.json"
+    vol.reload()
+    if hint.is_file():
+        try:
+            hint.unlink()
+            vol.commit()
+        except Exception as exc:
+            # A diagnostic file must never block the actual recovery.
+            print(f"[cron] cannot clear provider alert: {type(exc).__name__}", flush=True)
     calendar = _trading_days()
     dates = resolve_postclose_dates(
         calendar,
@@ -4754,7 +4774,6 @@ def _run_preopen_cycle(
     alert.stage = "生产快照及回执检查"
     release_sha = _code_source_sha()
     status_path = VOL_ROOT / "postclose_status" / f"{usage_date}.json"
-    vol.reload()
     if PAGES_DIRECT_ENABLED:
         public_volume.reload()
         public_store.check_next(public_store.ROOT, session_date, usage_date)
@@ -4778,7 +4797,31 @@ def _run_preopen_cycle(
         print(f"[cron] postclose marker not sufficient ({reason}); continuing recovery", flush=True)
 
     alert.stage = "行情构建"
-    provider = ensure_overlay.remote(session_date, refresh_memberships=refresh_provider)
+    try:
+        provider = ensure_overlay.remote(session_date, refresh_memberships=refresh_provider)
+    except Exception as exc:
+        source = alert.provider_source(exc)
+        if source and invocation_origin == "NATURAL_SCHEDULE" and not status_path.exists():
+            from data_ingest.manifest import write_json
+
+            failed = datetime.now(ZoneInfo("Asia/Shanghai"))
+            try:
+                vol.reload()  # Include the provider worker's committed failure record.
+                write_json(
+                    hint,
+                    {
+                        "origin": invocation_origin,
+                        "session_date": session_date,
+                        "usage_date": usage_date,
+                        "failed_at": failed.strftime("%H:%M:%S"),
+                        "source": source,
+                        "provider_failures": _provider_failure_files(session_date),
+                    },
+                )
+                vol.commit()
+            except Exception as record_exc:
+                print(f"[cron] cannot persist provider alert: {type(record_exc).__name__}", flush=True)
+        raise
     if provider.get("status") not in ("PUBLISHED", "EXISTS", "SEALED"):
         raise RuntimeError(f"provider stage returned no PASS receipt: {provider}")
     print(
@@ -4968,6 +5011,22 @@ def _readonly_verify(session_date: str, usage_date: str, alert: AlertContext):
         public_volume_readonly.reload()
     if not marker_path.is_file():
         alert.stage = "发布回执缺失"
+        if alert.origin == "EVENING_CHECK":
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+
+            builds = VOL_ROOT / "provider_builds"
+            hint = builds / "evening_alert.json"
+            try:
+                record = json.loads(hint.read_text())
+                if (
+                    isinstance(record, dict)
+                    and record.get("provider_failures") == _provider_failure_files(session_date)
+                    and not (OVERLAY_PROVIDER_ROOT / "archives" / session_date / "receipt.json").exists()
+                ):
+                    alert.inherit_provider_alert(record, datetime.now(ZoneInfo("Asia/Shanghai")))
+            except (OSError, ValueError):
+                pass  # Missing or ambiguous evidence retains the normal P1 alert.
         raise RuntimeError(
             f"[alert] postclose marker {usage_date} is missing "
             f"(session_date={session_date}, usage_date={usage_date})"

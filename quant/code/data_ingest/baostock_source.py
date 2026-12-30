@@ -26,6 +26,15 @@ class BaoStockError(RuntimeError):
     """Raised when BaoStock rejects a session or query."""
 
 
+class BaoStockConnectionError(BaoStockError):
+    """A transport failure before the first query of a session."""
+
+
+# SDK BSERR_SOCKET_ERR through BSERR_RECVSOCK_TIMEOUT, excluding account errors.
+_NETWORK_CODES = frozenset(str(code) for code in range(10002001, 10002009))
+_LOGIN_DELAYS = (15, 60)
+
+
 FIELDS = "date,code,open,high,low,close,preclose,volume,amount,tradestatus,isST"
 HFQ_FIELDS = "date,close"
 
@@ -84,13 +93,35 @@ def _query_hfq(bs, symbol: str, start: str, end: str) -> dict[str, float]:
     return values
 
 
+def _login(bs, deadline=None):
+    """Retry only failed daily connections, before any symbol query is sent."""
+    delays = _LOGIN_DELAYS if deadline is not None else ()
+    for attempt, delay in enumerate((*delays, None), 1):
+        try:
+            login = bs.login()
+        except (ConnectionError, TimeoutError) as exc:
+            reason = type(exc).__name__
+        else:
+            if login.error_code == "0":
+                return
+            if login.error_code not in _NETWORK_CODES:
+                raise BaoStockError(f"login failed: {login.error_code} {login.error_msg}")
+            reason = login.error_code
+        retry = delay is not None and time.time() + delay + 1 < deadline
+        action = f"retry_in={delay}s" if retry else "no further retry"
+        print(f"[baostock] login attempt={attempt}/{len(delays) + 1} transport={reason} {action}", flush=True)
+        if not retry:
+            raise BaoStockConnectionError(f"login transport failure: {reason}, attempts={attempt}")
+        time.sleep(delay)
+        if time.time() >= deadline:
+            raise BaoStockConnectionError(f"login deadline after {reason}, attempts={attempt}")
+
+
 @contextmanager
-def _session():
+def _session(*, login_deadline=None):
     import baostock as bs
 
-    login = bs.login()
-    if login.error_code != "0":
-        raise BaoStockError(f"login failed: {login.error_code} {login.error_msg}")
+    _login(bs, login_deadline)
     try:
         yield bs
     finally:
@@ -134,7 +165,7 @@ def _child_worker(payload: dict) -> None:
     deadline = float(payload["deadline_epoch"])
     mode = payload["mode"]
     try:
-        with _session() as bs:
+        with _session(login_deadline=deadline if mode == "target" else None) as bs:
             for index, symbol in enumerate(payload["symbols"], 1):
                 target = output / f"{symbol}.json"
                 if target.is_file():
@@ -153,7 +184,8 @@ def _child_worker(payload: dict) -> None:
                 except Exception as exc:  # noqa: BLE001 - provider boundary
                     target.write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
     except Exception as exc:  # noqa: BLE001 - session boundary
-        (output / "_session_error.json").write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+        detail = {"error": f"{type(exc).__name__}: {exc}", "login_transport": isinstance(exc, BaoStockConnectionError)}
+        (output / "_session_error.json").write_text(json.dumps(detail))
 
 
 class BaoStockSource:
@@ -236,9 +268,17 @@ class BaoStockSource:
                 process.join(5)
         session_error = None
         session_path = output / "_session_error.json"
-        if session_path.is_file():
-            session_error = json.loads(session_path.read_text()).get("error")
         batch = FetchBatch()
+        if session_path.is_file():
+            try:
+                detail = json.loads(session_path.read_text())
+                if not isinstance(detail, dict) or not isinstance(detail.get("error"), str):
+                    raise ValueError("invalid session result")
+                session_error = detail["error"]
+                if not timed_out and detail.get("login_transport") is True:
+                    batch.stats["login_transport"] = True
+            except (ValueError, OSError):
+                session_error = "unreadable session result"
         history: dict[str, dict] = {}
         for code in codes:
             path = output / f"{code}.json"

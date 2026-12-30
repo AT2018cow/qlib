@@ -16,6 +16,7 @@ Layout::
         sina_errors.json
         sina_stats.json
         baostock.parquet
+        baostock_errors.json
         history.json.gz
 """
 
@@ -387,6 +388,9 @@ class IngestCache:
                     }
                 )
         if not rows:
+            if batch.errors:
+                write_json(self.directory / "baostock_errors.json", {"errors": dict(batch.errors)})
+                self._commit()
             return
         path = self.directory / "baostock.parquet"
         tmp = path.with_name(f".{path.name}.tmp")

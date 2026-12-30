@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
+import pickle
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -210,6 +213,70 @@ def test_primary_coverage_stops_before_whole_market_baostock(tmp_path, monkeypat
     with pytest.raises(PipelineError, match="primary source not ready"):
         build(tmp_path, monkeypatch, sina=FakeSina(fail=failing), baostock=baostock)
     assert baostock.fetch_calls == []
+
+
+@pytest.mark.parametrize("code,attempts", [("10002007", 3), ("10001006", 1), ("10004001", 1)])
+def test_baostock_login_failure_reaches_gate_and_error_cache(tmp_path, monkeypatch, code, attempts):
+    from data_ingest import baostock_source as bs
+    from data_ingest.pipeline import BaoStockLoginFailure
+    from daily_pipeline import AlertContext
+
+    # Exercise the actual child file protocol synchronously without contacting BaoStock.
+    calls, delays = [], []
+
+    def login():
+        calls.append(code)
+        return SimpleNamespace(error_code=code, error_msg="test failure")
+
+    def process(target, args, daemon):
+        return SimpleNamespace(start=lambda: target(*args), join=lambda seconds: None, is_alive=lambda: False)
+
+    monkeypatch.setitem(sys.modules, "baostock", SimpleNamespace(login=login))
+    monkeypatch.setattr(bs.multiprocessing, "get_context", lambda mode: SimpleNamespace(Process=process))
+    monkeypatch.setattr(bs.time, "sleep", delays.append)
+    cache = IngestCache(tmp_path, TARGET_DATES[-1])
+    with pytest.raises(PipelineError, match="coverage remains incomplete") as caught:
+        build(
+            tmp_path,
+            monkeypatch,
+            sina=FakeSina(fail={"SH600000"}),
+            baostock=bs.BaoStockSource(isolate=True, deadline_seconds=600),
+            cache=cache,
+        )
+    assert len(calls) == attempts
+    assert delays == ([15, 60] if attempts == 3 else [])
+    errors = json.loads((cache.directory / "baostock_errors.json").read_text())["errors"]
+    assert code in errors["SH600000"] and cache.load_baostock() is None
+    error = pickle.loads(pickle.dumps(caught.value))
+    assert isinstance(error, BaoStockLoginFailure) == (attempts == 3)
+    assert AlertContext("NATURAL_SCHEDULE", "行情构建").diagnosis(error)[1] == (attempts == 3)
+
+
+def test_baostock_login_recovers_before_first_query(monkeypatch):
+    from data_ingest import baostock_source as bs
+
+    delays = []
+    monkeypatch.setattr(bs.time, "sleep", delays.append)
+    events = iter([BrokenPipeError(), "10002002", "0"])
+
+    def login():
+        event = next(events)
+        if isinstance(event, Exception):
+            raise event
+        return SimpleNamespace(error_code=event)
+
+    bs._login(SimpleNamespace(login=login), bs.time.time() + 600)
+    assert delays == [15, 60]
+
+
+@pytest.mark.parametrize("remaining", [None, 10])
+def test_baostock_history_or_short_budget_never_sleeps(monkeypatch, remaining):
+    from data_ingest import baostock_source as bs
+
+    monkeypatch.setattr(bs.time, "sleep", lambda _: pytest.fail("unexpected backoff"))
+    sdk = SimpleNamespace(login=lambda: SimpleNamespace(error_code="10002007"))
+    with pytest.raises(bs.BaoStockConnectionError, match="attempts=1"):
+        bs._login(sdk, None if remaining is None else bs.time.time() + remaining)
 
 
 def test_membership_lag_fallback_requires_exact_member_equality(tmp_path, monkeypatch):

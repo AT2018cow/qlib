@@ -462,6 +462,83 @@ def test_evening_alert_requires_transient_failure_and_matching_dates(tmp_path, m
     assert json.loads(path.read_text()) == marker
 
 
+@pytest.mark.parametrize(
+    "case", ["timeout", "baostock", "new_failure", "retry", "published", "corrupt", "different_usage", "late"]
+)
+def test_evening_inherits_only_current_primary_provider_timeout(tmp_path, monkeypatch, case):
+    import datetime as dt
+    import daily_pipeline
+    import modal_qlib_cn_a10g as production
+    from requests.exceptions import ReadTimeout
+
+    class Clock(dt.datetime):
+        hour_minute = (18, 11)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 25, *cls.hour_minute, tzinfo=tz)
+
+    session, usage = _fixed_postclose(monkeypatch, "2026-12-25", "2026-12-28")
+    monkeypatch.setattr(dt, "datetime", Clock)
+    monkeypatch.setattr(daily_pipeline, "datetime", Clock)
+    monkeypatch.setattr(production, "VOL_ROOT", tmp_path)
+    monkeypatch.setattr(production, "OVERLAY_PROVIDER_ROOT", tmp_path / "overlay")
+    monkeypatch.setattr(production, "PAGES_DIRECT_ENABLED", False)
+    commits = []
+    monkeypatch.setattr(production, "vol", SimpleNamespace(reload=lambda: None, commit=lambda: commits.append(1)))
+    builds = tmp_path / "provider_builds"
+    (builds / session).mkdir(parents=True)
+
+    def timeout(*args, **kwargs):
+        (builds / session / "failed-1.json").write_text("{}")
+        if case == "baostock":
+            from data_ingest.pipeline import BaoStockLoginFailure
+
+            raise BaoStockLoginFailure("missing SH689009")
+        raise ReadTimeout(request=SimpleNamespace(url="https://example.org/000905cons.xls?private=excluded"))
+
+    monkeypatch.setattr(production, "ensure_overlay", SimpleNamespace(remote=timeout))
+    reason = "BaoStock 登录连接失败" if case == "baostock" else "000905cons.xls"
+    with pytest.raises(PublicationAlert, match=f"P2.*{reason}"):
+        production.daily_cron.local()
+    hint = builds / "evening_alert.json"
+    assert "excluded" not in hint.read_text()
+    assert not (tmp_path / "postclose_status" / f"{usage}.json").exists()
+    Clock.hour_minute = (23, 0)
+    if case == "retry":
+        with pytest.raises(PublicationAlert, match="P1"):
+            production.daily_cron.local(refresh_provider=True)
+        assert not hint.exists()
+    elif case == "new_failure":
+        (builds / session / "failed-2.json").write_text("{}")
+    elif case == "published":
+        archive = production.OVERLAY_PROVIDER_ROOT / "archives" / session
+        archive.mkdir(parents=True)
+        (archive / "receipt.json").write_text("{}")
+    elif case == "corrupt":
+        hint.write_text("{")
+    elif case == "different_usage":
+        hint.write_text(hint.read_text().replace(usage, session))
+    elif case == "late":
+        Clock.hour_minute = (23, 15)
+    before = len(commits)
+    expected = f"P2.*18:11.*{reason}" if case in ("timeout", "baostock") else "P1"
+    with pytest.raises(PublicationAlert, match=expected) as caught:
+        production.daily_postclose_check.local()
+    assert "is missing" in str(caught.value.__cause__)
+    assert len(commits) == before
+
+
+@pytest.mark.parametrize("origin", ["SCHEDULED_RECOVERY", "MORNING_CHECK", "OPERATOR_OVERRIDE"])
+def test_baostock_connection_alert_cannot_defer_other_runs(origin):
+    from datetime import datetime
+    from data_ingest.pipeline import BaoStockLoginFailure
+
+    alert = AlertContext(origin, "行情构建", "2026-12-28", "2026-12-29")
+    message = alert.summary(BaoStockLoginFailure("missing"), datetime(2026, 12, 28, 18, 18))
+    assert message.startswith("[P1") and "BaoStock 登录连接失败" in message
+
+
 def test_notification_severity_and_deadline():
     from datetime import datetime
     from urllib.error import HTTPError

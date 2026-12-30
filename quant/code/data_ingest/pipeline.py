@@ -33,6 +33,10 @@ class PipelineError(RuntimeError):
     """Raised when the overlay cannot pass its fail-closed gate."""
 
 
+class BaoStockLoginFailure(PipelineError):
+    """Missing required bars after a confirmed batch login transport failure."""
+
+
 def _sanitize(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -804,9 +808,15 @@ class OverlayPipeline:
                 merged[symbol] = SymbolSeries(raw=series.raw, hfq={}, source="baostock")
         unavailable = sorted(symbol for symbol in anchor_states if symbol not in merged)
         if unavailable:
-            raise PipelineError(
-                "coverage remains incomplete after primary and fallback fetches: " f"{unavailable[:10]}"
-            )
+            message = f"coverage remains incomplete after primary and fallback fetches: {unavailable[:10]}"
+            if (
+                fetched_bs.stats.get("login_transport") is True
+                and not fetched_bs.series
+                and set(refetch_bs) == set(fetched_bs.errors)
+                and set(unavailable) <= fetched_bs.errors.keys()
+            ):
+                raise BaoStockLoginFailure(f"BaoStock login transport failure; {message}")
+            raise PipelineError(message)
         if missing:
             supplied = len(set(missing) & fallback.series.keys())
             print(f"[overlay] BaoStock supplied raw series for {supplied}/{len(missing)} missing symbols", flush=True)

@@ -35,6 +35,44 @@ class AlertContext:
     usage: str = ""
     data_ready: bool = False
     retryable_pages: bool = False
+    provider_alert: str = ""
+
+    def inherit_provider_alert(self, record, now):
+        """Accept only a known same-evening failure, never arbitrary stored error text."""
+        if not isinstance(record, dict) or self.origin != "EVENING_CHECK":
+            return
+        at = record.get("failed_at")
+        source = record.get("source")
+        if (
+            record.get("origin") == "NATURAL_SCHEDULE"
+            and record.get("session_date") == self.session == now.date().isoformat()
+            and record.get("usage_date") == self.usage
+            and isinstance(at, str)
+            and re.fullmatch(r"(?:1[89]|2[0-3]):[0-5][0-9]:[0-5][0-9]", at)
+            and at <= now.strftime("%H:%M:%S")
+            and isinstance(source, str)
+            and re.fullmatch(r"BaoStock|行情源|中证 [0-9]{6}(?:cons|closeweight)\.xls", source)
+        ):
+            self.provider_alert = f"{at[:5]} {self.provider_message(source)}，尚无发布回执"
+
+    @staticmethod
+    def provider_source(exc):
+        from requests.exceptions import Timeout
+        from data_ingest.pipeline import BaoStockLoginFailure
+
+        if isinstance(exc, BaoStockLoginFailure):
+            return "BaoStock"
+        if not isinstance(exc, Timeout):
+            return None
+        url = getattr(getattr(exc, "request", None), "url", "") or ""
+        file = re.search(r"/([0-9]{6}(?:cons|closeweight)\.xls)\b", url)
+        return f"中证 {file[1]}" if file else "行情源"
+
+    @staticmethod
+    def provider_message(source):
+        if source == "BaoStock":
+            return "BaoStock 登录连接失败，缺失行情未补齐"
+        return f"{source}请求超时，行情构建未完成"
 
     def __enter__(self):
         return self
@@ -46,14 +84,12 @@ class AlertContext:
 
     def diagnosis(self, exc):
         """Only explicitly recognized recoverable conditions can be P2."""
-        from requests.exceptions import Timeout
-
         if self.stage == "行情构建":
-            if isinstance(exc, Timeout):
-                url = getattr(getattr(exc, "request", None), "url", "") or ""
-                file = re.search(r"/(\d{6}(?:cons|closeweight)\.xls)\b", url)
-                source = f"中证 {file[1]}" if file else "行情源"
-                return f"{source}请求超时，行情构建未完成", True
+            source = self.provider_source(exc)
+            if source:
+                return self.provider_message(source), True
+            if str(exc).startswith("coverage remains incomplete"):
+                return "主备行情仍未补齐，请检查新浪和 BaoStock 错误记录", False
             if str(exc).startswith("rebalance ") and "requires current official constituent files" in str(exc):
                 return "调样日官方成分日期不符，需核对当日名单", False
             if str(exc).startswith("overlay gate failed"):
@@ -82,6 +118,8 @@ class AlertContext:
         if self.stage == "发布回执检查" and self.data_ready:
             return "数据已就绪，Pages 发布尚未确认", self.retryable_pages
         if self.stage == "发布回执缺失":
+            if self.provider_alert:
+                return self.provider_alert, True
             return "未找到发布回执，请确认主任务是否仍在运行", False
         return f"{self.stage}失败", False
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from data_ingest.cache import CacheError, IngestCache
@@ -109,6 +111,21 @@ def test_history_roundtrip(tmp_path):
     payload = {"schema_version": 1, "symbols": {"SH600000": [{"date": "2020-01-02", "close": 1.0}]}}
     cache.save_history(payload)
     assert cache.load_history() == payload
+
+
+def test_baostock_empty_failure_commits_errors_without_overwriting_good_data(tmp_path):
+    commits = []
+    cache = IngestCache(tmp_path, "2026-11-10", commit_fn=lambda: commits.append(True))
+    good = SymbolSeries(raw={"2026-11-10": make_bar()}, hfq={}, source="baostock")
+    cache.save_baostock(FetchBatch(series={"SH600000": good}))
+    saved = (cache.directory / "baostock.parquet").read_bytes()
+    errors = {"SH689009": "login transport failure"}
+    cache.save_baostock(FetchBatch(errors=errors))
+    assert len(commits) == 2
+    assert json.loads((cache.directory / "baostock_errors.json").read_text())["errors"] == errors
+    assert (cache.directory / "baostock.parquet").read_bytes() == saved
+    cache.save_baostock(FetchBatch(series={"SH600000": good}))
+    assert json.loads((cache.directory / "baostock_errors.json").read_text())["errors"] == {}
 
 
 def test_corrupt_sina_batch_is_reported(tmp_path):
