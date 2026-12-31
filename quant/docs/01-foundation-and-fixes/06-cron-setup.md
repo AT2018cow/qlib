@@ -1,6 +1,6 @@
 # 每日信号自动运行（当前生产说明）
 
-> 截至 2026-12-24，`qlib-prod-daily` v8 和 `qlib-prod-website` v7 均于 12 月 21 日从 `438a93827` 部署。见 [quant-v1.6.0 验收记录](../07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md)及 [11 月历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
+> 截至 2026-12-31，`qlib-prod-daily` v10 和 `qlib-prod-website` v9 均于 12 月 30 日从 `8fc82fe5e` 部署。见 [quant-v1.6.1 验收记录](../07-code-review/2026-12-31-quant-v1.6.1-release-readiness.md)、[上版验收记录](../07-code-review/2026-12-24-quant-v1.6.0-release-readiness.md)及 [11 月历史记录](../07-code-review/2026-11-12-production-deployment-status.md)。
 > 生产已切换为 CSI300 / CSI500 / CSI1000 三市场、每市场独立 100 万账户、分市场 TopK/DropN。
 > ChiNext 日更与网页展示继续暂停。部署凭据与私有 workspace 信息不写入公开仓库。
 > 安全边界与凭证加固见 `quant/docs/07-code-review/2026-11-10-security-hardening.md`。
